@@ -65,6 +65,8 @@ jobs:
         run: python3 tests/test-openclaw-tmux.py
       - name: Claude tmux spinner ticker
         run: python3 tests/test-claude-tmux.py
+      - name: Claude code mode survives a herdr restore
+        run: python3 tests/test-claude-herdr-resume.py
       # Both drive their TypeScript plugin through node, from the first step.
       - name: OpenCode tmux activity
         run: python3 tests/test-opencode-tmux.py
