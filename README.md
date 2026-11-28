@@ -340,6 +340,10 @@ or starts it, and herdr resumes its own agents.
 `python3 tests/test-herdr-tmux.py` checks it against a private tmux server and a
 stand-in herdr CLI.
 
+On macOS, which has no `/proc`, the poller asks `ps` which herdr session each
+client shows. There the poller and the spinner both need `flock` from Homebrew,
+which `os/macos/homebrew/Brewfile` installs.
+
 A tmux split or new window made from a pane running herdr (prefix `v`, `s`,
 `"`, `%` or `c`) opens in the directory of the herdr pane in focus there, not
 where herdr was started. The keys run `herdr-status.sh --split` or `--window`,

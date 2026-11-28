@@ -68,7 +68,9 @@ else:
 @unittest.skipUnless(shutil.which('tmux') and shutil.which('bash'), 'needs tmux and bash')
 class HerdrBridgeTests(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp(prefix='herdr-tmux-'))
+        # Resolved, as tmux and the bridge resolve paths: on macOS the temp
+        # directory is reached through the /var -> /private/var link.
+        self.dir = Path(tempfile.mkdtemp(prefix='herdr-tmux-')).resolve()
         self.socket = self.dir / 'tmux.sock'
         self.runtime = self.dir / 'run'
         self.runtime.mkdir()
@@ -80,8 +82,11 @@ class HerdrBridgeTests(unittest.TestCase):
         cli.write_text(CLI_STUB)
         cli.chmod(0o755)
         self.started = False
+        self.loop = None
 
     def tearDown(self):
+        if self.loop:
+            subprocess.run(['pkill', '-f', f'{self.loop} --run'], capture_output=True)
         subprocess.run(['tmux', '-S', str(self.socket), 'kill-server'], capture_output=True)
         shutil.rmtree(self.dir, ignore_errors=True)
 
@@ -440,6 +445,78 @@ class HerdrBridgeTests(unittest.TestCase):
         os.killpg(ticker.pid, signal.SIGKILL)
         ticker.wait()
         self.assertEqual(self.option(pane, '@cc_state'), 'working')
+
+    # --- the loop ~/.tmux.conf starts ---------------------------------------------
+
+    def start_loop(self):
+        """Start the loop the way ~/.tmux.conf does, from a copy of the bridge.
+
+        A copy laid out as in the repo, since the bridge finds tmux-status.sh
+        two levels up from itself, so a test can touch it and kill its loop
+        without reaching the repo's file or the user's own loop.
+        """
+        tmux_dir = self.dir / 'repo/home/.tmux'
+        hooks = self.dir / 'repo/config/.claude/hooks'
+        tmux_dir.mkdir(parents=True)
+        hooks.mkdir(parents=True)
+        (hooks / STATUS.name).symlink_to(STATUS)
+        self.loop = tmux_dir / BRIDGE.name
+        shutil.copy2(BRIDGE, self.loop)
+        subprocess.run(['bash', str(self.loop)], env=self.env(), check=True,
+                       capture_output=True, timeout=20)
+        return self.loop
+
+    def loops(self):
+        """The pids of the loops running the copy start_loop made."""
+        found = subprocess.run(['pgrep', '-f', f'{self.loop} --run'],
+                               capture_output=True, text=True).stdout
+        return set(found.split())
+
+    @staticmethod
+    def wait_for(check, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not check():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def test_the_loop_paints_the_tab(self):
+        pane = self.pane('herdr')
+        self.agents('default', 'blocked')
+        self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'blocked'),
+                        'the loop never painted the tab')
+
+    def test_starting_the_loop_again_leaves_one_running(self):
+        pane = self.pane('herdr')
+        self.agents('default', 'blocked')
+        script = self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'blocked'))
+        subprocess.run(['bash', str(script)], env=self.env(), check=True,
+                       capture_output=True, timeout=20)
+        time.sleep(0.5)
+        self.assertEqual(len(self.loops()), 1)
+
+    def test_the_loop_hands_over_when_the_script_changes(self):
+        pane = self.pane('herdr')
+        self.agents('default', 'blocked')
+        script = self.start_loop()
+        # Painted means it has read its own mtime, which a touch before then
+        # would only become.
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'blocked'))
+        old = self.loops()
+        # Well past a second: stat reports whole seconds.
+        mtime = script.stat().st_mtime + 10
+        os.utime(script, (mtime, mtime))
+
+        def taken_over():
+            now = self.loops()
+            return len(now) == 1 and not now & old
+        self.assertTrue(self.wait_for(taken_over), 'no fresh loop took over')
+        self.agents('default', 'working')
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'working'),
+                        'the fresh loop does not paint')
 
     # --- a tmux split from a herdr pane (--split) -----------------------------------
 

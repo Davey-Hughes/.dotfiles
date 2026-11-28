@@ -60,8 +60,8 @@
 # routes its split and new-window keys here for such a pane. Where herdr
 # cannot be asked, they open in the tmux pane's own directory.
 #
-# Linux only: the session a client shows is read from /proc. Elsewhere --split
-# and --window still open one, from the tmux pane's directory.
+# The session a client shows is read from /proc on Linux and from ps on macOS
+# (see foreground_args). The loop needs flock, which macOS gets from Homebrew.
 #
 #   herdr-status.sh          spawn the detached loop (idempotent); ~/.tmux.conf runs this
 #   herdr-status.sh --run    internal: the loop itself
@@ -137,31 +137,50 @@ hd() {
     fi
 }
 
+# The command line of the foreground process on a process's terminal, one
+# argument to an element. Linux reads both from /proc. macOS has no /proc, and
+# there ps answers instead: it joins the arguments with spaces, so one with a
+# space in it reads as several.
+#   foreground_args <pid>    sets ARGS
+foreground_args() {
+    local stat fg
+    local -a fields
+    ARGS=()
+    if (( HAVE_PROC )); then
+        { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
+        # tpgid, the terminal's foreground process group, is field 8. Count
+        # from after the comm field: it is parenthesised and may hold spaces.
+        read -r -a fields <<<"${stat##*) }"
+        fg="${fields[5]:-}"
+        [[ "$fg" =~ ^[1-9][0-9]*$ ]] || return 1
+        { mapfile -d '' -t ARGS <"/proc/$fg/cmdline"; } 2>/dev/null || return 1
+    else
+        fg="$(ps -o tpgid= -p "$1" 2>/dev/null)" || return 1
+        fg="${fg//[[:space:]]/}"
+        [[ "$fg" =~ ^[1-9][0-9]*$ ]] || return 1
+        read -r -a ARGS <<<"$(ps -ww -o command= -p "$fg" 2>/dev/null)"
+    fi
+    (( ${#ARGS[@]} ))
+}
+
 # The herdr session the client in a pane shows, from the command line of the
 # pane's foreground process: `herdr`, `herdr --session NAME`, or
 # `herdr session attach NAME`. Fails for a client attached to another machine
 # (--remote, --machine), which has no local server to ask. Sets SESSION.
 #   client_session <pane_pid>
 client_session() {
-    local stat fg i
-    local -a fields args
+    local i
     SESSION=''
-    { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
-    # tpgid, the terminal's foreground process group, is field 8. Count from
-    # after the comm field: it is parenthesised and may hold spaces.
-    read -r -a fields <<<"${stat##*) }"
-    fg="${fields[5]:-}"
-    [[ "$fg" =~ ^[1-9][0-9]*$ ]] || return 1
-    { mapfile -d '' -t args <"/proc/$fg/cmdline"; } 2>/dev/null || return 1
+    foreground_args "$1" || return 1
     SESSION=default
-    for (( i = 1; i < ${#args[@]}; i++ )); do
-        case "${args[i]}" in
-            --session)   SESSION="${args[i + 1]:-}"; i=$(( i + 1 )) ;;
-            --session=*) SESSION="${args[i]#--session=}" ;;
+    for (( i = 1; i < ${#ARGS[@]}; i++ )); do
+        case "${ARGS[i]}" in
+            --session)   SESSION="${ARGS[i + 1]:-}"; i=$(( i + 1 )) ;;
+            --session=*) SESSION="${ARGS[i]#--session=}" ;;
             --remote|--remote=*|--machine|--machine=*) SESSION=''; return 1 ;;
             session)
-                if [[ "${args[i + 1]:-}" == attach ]]; then
-                    SESSION="${args[i + 2]:-}"
+                if [[ "${ARGS[i + 1]:-}" == attach ]]; then
+                    SESSION="${ARGS[i + 2]:-}"
                     i=$(( i + 2 ))
                 fi
                 ;;
@@ -283,7 +302,7 @@ pass() {
 # The directory of the herdr pane in focus in the session a tmux pane shows:
 # its shell's, which herdr reports as `cwd`, rather than that of whatever is
 # running in it (`foreground_cwd`). Sets DIR. Fails when herdr cannot be
-# asked: no /proc, herdr or jq, a client attached to another machine, or a
+# asked: no herdr or jq, a client attached to another machine, or a
 # server that is down or takes over two seconds to answer -- tmux takes no
 # keys while a split key waits on this.
 #   focused_dir <pane_pid>
@@ -291,7 +310,7 @@ focused_dir() {
     local panes
     local -a cli=(timeout 2 herdr)
     DIR=''
-    [[ -d /proc/self ]] && (( HAVE_JQ )) || return 1
+    (( HAVE_JQ )) || return 1
     command -v herdr >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || return 1
     client_session "$1" || return 1
     [[ "$SESSION" == default ]] || cli+=(--session "$SESSION")
@@ -331,18 +350,37 @@ window() {
     tmux new-window ${SID:+-t "$SID:"} ${DIR:+-c "$DIR"} "$@"
 }
 
+# A file's modification time in seconds: GNU stat's spelling, then macOS's.
+#   mtime <file>
+mtime() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
+}
+
+# Runs a command in the background, cut loose from what started it -- a tmux
+# job, or the loop handing over -- so it outlives it. setsid gives it a session
+# of its own. macOS has no setsid, and there job control gives it a process
+# group of its own instead, so a signal to the starter's group misses it.
+#   detach <command> [args...]
+detach() {
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -f "$@" </dev/null >/dev/null 2>&1
+    else
+        ( set -m; "$@" </dev/null >/dev/null 2>&1 & )
+    fi
+}
+
 run_loop() {
     exec 9>"$LOCK" || return 0
     flock -n 9 || return 0   # a loop is already live
 
     local born
-    born="$(stat -c %Y "$SELF" 2>/dev/null)"
+    born="$(mtime "$SELF")"
     while :; do
         # Edited on disk: hand over to a fresh copy, as status-right-daemon.sh
         # does, rather than keep polling with the old code until tmux restarts.
-        if [[ "$(stat -c %Y "$SELF" 2>/dev/null)" != "$born" ]]; then
+        if [[ "$(mtime "$SELF")" != "$born" ]]; then
             exec 9>&-
-            setsid -f "$SELF" --run </dev/null >/dev/null 2>&1
+            detach "$SELF" --run
             return 0
         fi
         pass || return 0   # the tmux server is gone
@@ -355,6 +393,9 @@ run_loop() {
 HAVE_JQ=0
 command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 readonly HAVE_JQ
+HAVE_PROC=0
+[[ -d /proc/self ]] && HAVE_PROC=1
+readonly HAVE_PROC
 
 # A split or new-window key has to open one, whatever is missing below.
 case "${1:-}" in
@@ -362,14 +403,12 @@ case "${1:-}" in
     --window) shift; window "$@"; exit ;;
 esac
 
-[[ -d /proc/self ]] || exit 0
 command -v tmux >/dev/null 2>&1 || exit 0
 command -v herdr >/dev/null 2>&1 || exit 0
 
 case "${1:-}" in
     --run)  run_loop ;;
     --once) pass ;;
-    '')     command -v setsid >/dev/null 2>&1 &&
-                setsid -f "$SELF" --run </dev/null >/dev/null 2>&1 ;;
+    '')     detach "$SELF" --run ;;
 esac
 exit 0

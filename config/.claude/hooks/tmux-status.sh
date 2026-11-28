@@ -206,8 +206,21 @@ start_ticker() {
     # the flock inside run_ticker settles it.
     flock -n "$LOCK" true 2>/dev/null || return 1
     # </dev/null so the ticker does not inherit the hook's stdin pipe.
-    setsid -f "$SELF" --tick </dev/null >/dev/null 2>&1 &
+    # setsid gives it a session of its own. macOS has no setsid, and there job
+    # control gives it a process group of its own instead, so a signal to the
+    # hook's group misses it.
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -f "$SELF" --tick </dev/null >/dev/null 2>&1 &
+    else
+        ( set -m; "$SELF" --tick </dev/null >/dev/null 2>&1 & )
+    fi
     return 0
+}
+
+# A file's modification time in seconds: GNU stat's spelling, then macOS's.
+#   mtime <file>
+mtime() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
 }
 
 # Derive what the tab should show from the two facts we track independently:
@@ -261,11 +274,11 @@ run_ticker() {
     # Retire if the script changes on disk. Without this, a ticker started
     # before an edit keeps repainting @cc_icon from its old in-memory frames,
     # and the edit looks like it did nothing.
-    local born; born="$(stat -c %Y "$SELF" 2>/dev/null)"
+    local born; born="$(mtime "$SELF")"
 
     local frame=0 quiet=0 working pane state colour cmd
     while :; do
-        [[ "$(stat -c %Y "$SELF" 2>/dev/null)" == "$born" ]] || break
+        [[ "$(mtime "$SELF")" == "$born" ]] || break
         working=0
         # A dead tmux server makes this yield nothing, which retires the ticker.
         # Split on '|', not spaces: @cc_colour is empty for a moment on every
