@@ -47,6 +47,10 @@ config/.claude/*
 # a cache that happens to live next to the hand-written skills.
 config/.claude/skills/synced/
 
+# When a skill drops out of that set, Claude Code moves its old copy into
+# skills/.trash/, under a generated name. Like synced/, it is Claude Code's.
+config/.claude/skills/.trash/
+
 # Codex: keep credentials, sessions, plugins, and machine settings untracked.
 config/codex/*
 !config/codex/AGENTS.md
