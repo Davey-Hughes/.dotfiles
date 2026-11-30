@@ -203,6 +203,39 @@ test('interior runs of spaces survive; only the split point loses them', () => {
   assert.strictEqual(out, words(14) + '\n' + words(5));
 });
 
+test('a tab before the split point is dropped with the spaces', () => {
+  const out = wrap('a'.repeat(60) + '\t ' + 'b'.repeat(30));
+  assert.strictEqual(out, 'a'.repeat(60) + '\n' + 'b'.repeat(30));
+  assert.strictEqual(wrap(out), out);
+  const after = wrap('a'.repeat(60) + ' \t' + 'b'.repeat(30));
+  assert.strictEqual(after, 'a'.repeat(60) + '\n' + 'b'.repeat(30));
+  const inList = wrap('- ' + 'a'.repeat(60) + ' \t ' + 'b'.repeat(30));
+  assert.strictEqual(inList, '- ' + 'a'.repeat(60) + '\n  ' + 'b'.repeat(30));
+  assert.strictEqual(wrap(inList), inList);
+});
+
+test('a fence in a deeply indented list item closes at its own indent', () => {
+  const cases = {
+    'nested list': '- a\n  - b\n    ```\n    code\n    ```\n',
+    'two digit marker': '10. item\n    ```\n    code\n    ```\n',
+    'closer less indented': '10. item\n      ```\n      code\n    ```\n',
+  };
+  for (const [name, block] of Object.entries(cases)) {
+    const out = lines(wrap(block + long));
+    assert.deepStrictEqual(out.slice(-3), [
+      words(14),
+      words(14),
+      words(12),
+    ], name);
+    assert.ok(out.every((line) => columns(line) <= WIDTH), name);
+  }
+});
+
+test('a deeper line does not close a fence', () => {
+  const text = '10. item\n    ```\n    code\n      ```\n    ' + long + '\n    ```';
+  assert.strictEqual(wrap(text), text);
+});
+
 test('wrap is idempotent on a mix of everything', () => {
   const fixture = [
     long,
@@ -240,6 +273,14 @@ test('wrap is idempotent on a mix of everything', () => {
     '- https://example.com/' + 'a'.repeat(100) + ' ' + long,
     words(37, 'λ'),
     'a \r',
+    'a'.repeat(60) + '\t ' + 'b'.repeat(30),
+    'a'.repeat(60) + ' \t' + 'b'.repeat(30),
+    '- ' + 'a'.repeat(60) + ' \t ' + 'b'.repeat(30),
+    '10. item',
+    '    ```',
+    '    ' + long,
+    '    ```',
+    long,
     '',
     '',
   ].join('\n');

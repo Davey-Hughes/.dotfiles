@@ -32,16 +32,17 @@ function indentColumns(ws) {
 }
 
 function closesFence(rest, fence) {
-  const m = /^ {0,3}(`+|~+)[ \t]*$/.exec(rest);
-  return m !== null && m[1][0] === fence.char && m[1].length >= fence.size;
+  const m = /^([ \t]*)(`+|~+)[ \t]*$/.exec(rest);
+  if (m === null || m[2][0] !== fence.char || m[2].length < fence.size) return false;
+  return indentColumns(m[1]) <= Math.max(3, fence.indent);
 }
 
 function splitPoint(cur, start) {
   const attempt = (i) => {
     let head = i;
-    while (cur[head - 1] === ' ') head--;
+    while (cur[head - 1] === ' ' || cur[head - 1] === '\t') head--;
     let next = i;
-    while (next < cur.length && cur[next] === ' ') next++;
+    while (next < cur.length && (cur[next] === ' ' || cur[next] === '\t')) next++;
     if (next >= cur.length) return null;
     if (BLOCK_START.test(cur.slice(next, next + 12).join(''))) return null;
     return { head, next };
@@ -101,7 +102,7 @@ export function wrap(text) {
 
     const fenceMatch = indent < 4 || continuesItem ? FENCE.exec(rest.slice(ws.length)) : null;
     if (fenceMatch && !(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
-      fence = { char: fenceMatch[1][0], size: fenceMatch[1].length, depth };
+      fence = { char: fenceMatch[1][0], size: fenceMatch[1].length, depth, indent };
       out.push(line);
       list = keep;
       continue;
