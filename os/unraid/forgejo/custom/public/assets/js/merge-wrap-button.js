@@ -32,12 +32,19 @@ async function onClick(status) {
     status.textContent = 'Wrap to 72: could not load the wrapper.';
     return;
   }
-  const { subject, body, subjectTooLong } = wrapper.buildMessage(page);
-  setField(page.titleField, subject);
-  setField(page.bodyField, body);
-  if (subjectTooLong) {
-    const room = wrapper.WIDTH - ` (#${page.number})`.length;
-    status.textContent = `Subject is ${wrapper.columns(subject)} columns; shorten the PR title to ${room} or fewer.`;
+  const before = [page.titleField.value, page.bodyField.value];
+  try {
+    const { subject, body, subjectTooLong } = wrapper.buildMessage(page);
+    setField(page.titleField, subject);
+    setField(page.bodyField, body);
+    if (subjectTooLong) {
+      const room = wrapper.WIDTH - ` (#${page.number})`.length;
+      status.textContent = `Subject is ${wrapper.columns(subject)} columns; shorten the PR title to ${room} or fewer.`;
+    }
+  } catch {
+    page.titleField.value = before[0];
+    page.bodyField.value = before[1];
+    status.textContent = 'Wrap to 72: could not build the message.';
   }
 }
 
