@@ -43,6 +43,33 @@ test('a remote on another host is refused, naming the remote', () => {
   );
 });
 
+test('credentials in an https origin are ignored', () => {
+  assert.deepStrictEqual(
+    parseTarget('224', 'https://davey:SECRETTOKEN@forge.daveynet.xyz/davey/redextape.git'),
+    redextape,
+  );
+});
+
+test('a refusal never echoes credentials from the remote', () => {
+  for (const origin of [
+    'https://davey:SECRETTOKEN@github.com/x/y.git',
+    'ssh://git:SECRETTOKEN@github.com/x/y.git',
+    'https://davey:SECRETTOKEN@forge.daveynet.xyz/only-one-segment',
+  ]) {
+    assert.throws(
+      () => parseTarget('224', origin),
+      (err) => /github\.com|forge\.daveynet\.xyz/.test(err.message) && !/SECRET|davey:/.test(err.message),
+    );
+  }
+});
+
+test('a PR URL on another host is refused', () => {
+  assert.throws(
+    () => parseTarget('https://evil.example/o/r/pulls/1', null),
+    /evil\.example/,
+  );
+});
+
 test('a bare number without an origin is refused', () => {
   assert.throws(() => parseTarget('224', null), /origin/);
 });

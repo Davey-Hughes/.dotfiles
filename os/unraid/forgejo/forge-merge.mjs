@@ -23,14 +23,16 @@ class UserError extends Error {
   }
 }
 
+const withoutUserinfo = (url) => url.replace(/^([a-z+.-]+:\/\/)[^/@]*@/i, '$1');
+
 function parseOrigin(originUrl) {
   const m =
     /^ssh:\/\/[^@/]+@([^/:]+)(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(originUrl) ||
     /^[^@/]+@([^:/]+):([^/]+)\/([^/]+?)(?:\.git)?$/.exec(originUrl) ||
-    /^https:\/\/([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(originUrl);
+    /^https:\/\/(?:[^/@]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(originUrl);
   if (!m || (m[1] !== GIT_HOST && m[1] !== FORGE_HOST)) {
     throw new UserError(
-      `origin remote ${originUrl} is not a ${FORGE_HOST} repository; pass the PR URL instead`,
+      `origin remote ${withoutUserinfo(originUrl)} is not a ${FORGE_HOST} repository`,
     );
   }
   return { host: FORGE_HOST, owner: m[2], repo: m[3] };
@@ -47,7 +49,12 @@ export function parseTarget(arg, originUrl) {
   }
   const m = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/?$/.exec(arg);
   if (!m) {
-    throw new UserError(`${arg} is neither a PR number nor a PR URL (https://host/owner/repo/pulls/N)`);
+    throw new UserError(`${withoutUserinfo(arg)} is neither a PR number nor a PR URL (https://host/owner/repo/pulls/N)`);
+  }
+  if (m[1] !== FORGE_HOST) {
+    throw new UserError(
+      `${withoutUserinfo(arg)} is not on ${FORGE_HOST}; forge-merge only merges there`,
+    );
   }
   return { host: m[1], owner: m[2], repo: m[3], number: Number(m[4]) };
 }
