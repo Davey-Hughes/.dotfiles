@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const here = path.dirname(fs.realpathSync(process.argv[1]));
+const script = path.join(here, '../../../os/unraid/forgejo/forge-merge.mjs');
+import(pathToFileURL(script).href)
+  .then((m) => m.main(process.argv.slice(2)))
+  .then((code) => {
+    process.exitCode = code;
+  });
