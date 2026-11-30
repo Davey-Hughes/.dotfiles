@@ -28,8 +28,8 @@ const withoutUserinfo = (url) => url.replace(/^([a-z+.-]+:\/\/)[^/@]*@/i, '$1');
 
 function parseOrigin(originUrl) {
   const m =
-    /^ssh:\/\/[^@/]+@([^/:]+)(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(originUrl) ||
-    /^[^@/]+@([^:/]+):([^/]+)\/([^/]+?)(?:\.git)?$/.exec(originUrl) ||
+    /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(originUrl) ||
+    /^(?:[^@/]+@)?([^:/]+):([^/]+)\/([^/]+?)(?:\.git)?$/.exec(originUrl) ||
     /^https:\/\/(?:[^/@]+@)?([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(originUrl);
   if (!m || (m[1] !== GIT_HOST && m[1] !== FORGE_HOST)) {
     throw new UserError(
@@ -196,7 +196,8 @@ async function run(argv, env) {
   const served = await fetch(`https://${host}/assets/js/wrap-commit.js`, { cache: 'no-store' });
   const differs = (why) =>
     new UserError(
-      `served wrapper differs from local copy; run os/unraid/forgejo/deploy.sh (${why})`,
+      `served wrapper differs from this checkout's copy (${why}); pull ~/.dotfiles first, ` +
+        'and run os/unraid/forgejo/deploy.sh only if this checkout is the newer one',
     );
   if (!served.ok) throw differs(`HTTP ${served.status}`);
   const servedBytes = new Uint8Array(await served.arrayBuffer());
@@ -227,20 +228,44 @@ async function run(argv, env) {
     return 1;
   }
 
-  const res = await api(`/pulls/${number}/merge`, {
-    method: 'POST',
-    body: JSON.stringify({
-      Do: 'squash',
-      MergeTitleField: subject,
-      MergeMessageField: body,
-      head_commit_id: pr.head.sha,
-      delete_branch_after_merge: deleteBranch,
-    }),
-  });
-  if (!res.ok) throw new UserError(await apiError(res));
-  const merged = await getJson(`/pulls/${number}`);
-  console.log(`merged as ${merged.merge_commit_sha}`);
-  return 0;
+  let failure;
+  try {
+    const res = await api(`/pulls/${number}/merge`, {
+      method: 'POST',
+      body: JSON.stringify({
+        Do: 'squash',
+        MergeTitleField: subject,
+        MergeMessageField: body,
+        head_commit_id: pr.head.sha,
+        delete_branch_after_merge: deleteBranch,
+      }),
+    });
+    failure = res.ok ? null : await apiError(res);
+  } catch (err) {
+    failure = err.message;
+  }
+  if (failure === null) {
+    try {
+      const merged = await getJson(`/pulls/${number}`);
+      console.log(`merged as ${merged.merge_commit_sha}`);
+      return 0;
+    } catch (err) {
+      console.log(`merged, but: could not read the merge commit (${err.message})`);
+      return 0;
+    }
+  }
+  // Forgejo merges first and deletes the head branch afterwards, so an error
+  // here can still mean the merge happened.
+  try {
+    const after = await getJson(`/pulls/${number}`);
+    if (after.merged) {
+      console.log(`merged as ${after.merge_commit_sha}, but: ${failure}`);
+      return 0;
+    }
+  } catch {
+    // unknown state: report the merge error
+  }
+  throw new UserError(failure);
 }
 
 export async function main(argv, env = process.env) {
