@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, createWriteStream, openSync, readFileSync, realpathSync } from 'node:fs';
+import { openSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { ReadStream, WriteStream } from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 import { WIDTH, buildMessage, columns } from './custom/public/assets/js/wrap-commit.js';
@@ -137,17 +138,25 @@ async function apiError(res) {
 }
 
 async function confirm(question) {
-  let fd;
+  let inFd;
+  let outFd;
   try {
-    fd = openSync('/dev/tty', 'r+');
+    inFd = openSync('/dev/tty', 'r');
+    outFd = openSync('/dev/tty', 'w');
   } catch {
     throw new UserError('no terminal to confirm on; pass --yes to merge without asking');
   }
-  const input = createReadStream(null, { fd, autoClose: false });
-  const output = createWriteStream(null, { fd, autoClose: false });
-  const rl = createInterface({ input, output });
+  // terminal: false leaves line editing to the tty's cooked mode, where both
+  // Enter (\r) and \n end the line.
+  // Separate fds: each stream closes its own on destroy. tty streams, unlike
+  // fs streams, stop holding the event loop open once destroyed.
+  const input = new ReadStream(inFd);
+  const output = new WriteStream(outFd);
+  const rl = createInterface({ input, output, terminal: false });
   const answer = await new Promise((resolve) => rl.question(question + ' ', resolve));
   rl.close();
+  input.destroy();
+  output.destroy();
   return /^y(es)?$/i.test(answer.trim());
 }
 
