@@ -27,4 +27,18 @@ Never commit `.env`, `app.ini`, the runner's `.runner` file, or any `.bak`.
   there; nothing deploys them from this repo.
 - Runner config: copy `runner/config.yml` to the appdata path above and restart the
   `forgejo-runner` container.
-- `custom/`: `deploy.sh` (added later) syncs it to the NAS.
+- `custom/`: run `deploy.sh` (`--dry-run` lists what would change). It rsyncs `custom/` to the
+  NAS owned by `1000:1000`, without `--delete`, and restarts the `forgejo` container only when
+  a template changed (Forgejo reads templates at startup; the static files under
+  `public/assets/` are served from disk). It will not restart while a `FORGEJO-ACTIONS-TASK`
+  container is running: it syncs nothing, lists the jobs, and you rerun it once they finish.
+  After a restart it waits for `/api/healthz` to report `pass`.
+
+## Upgrading Forgejo
+
+After a Forgejo upgrade, open a pull request's merge form and check that the "Wrap to 72"
+button still appears. `custom/public/assets/js/merge-wrap-button.js` finds the form, the
+commit-message textarea and the merge-style dropdown by selector, so a changed template can
+silently remove the button. The forms and selectors it relies on are listed under
+"Constraints" in the design spec, `docs/superpowers/specs/2026-11-30-commit-message-wrap-design.md`
+in the redextape repo.

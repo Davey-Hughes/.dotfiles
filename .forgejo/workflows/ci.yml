@@ -196,6 +196,9 @@ jobs:
         run: ./tests/test-save-bridge.sh
       - name: steamdeck-fstab
         run: ./tests/test-steamdeck-fstab.sh
+      # Quoted so node expands the glob itself; node 24 rejects a directory.
+      - name: Forgejo commit-message wrapper and forge-merge
+        run: node --test "os/unraid/forgejo/tests/*.test.mjs"
 
   # The only job that runs install.sh. Container-only by nature: it provisions a
   # throwaway $HOME and stows into it, which is not something to do on a laptop
