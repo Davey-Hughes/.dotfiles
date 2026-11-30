@@ -32,7 +32,18 @@ Never commit `.env`, `app.ini`, the runner's `.runner` file, or any `.bak`.
   a template changed (Forgejo reads templates at startup; the static files under
   `public/assets/` are served from disk). It will not restart while a `FORGEJO-ACTIONS-TASK`
   container is running: it syncs nothing, lists the jobs, and you rerun it once they finish.
-  After a restart it waits for `/api/healthz` to report `pass`.
+  After a restart it waits for `/api/healthz` to report `pass`. If the restart fails or is
+  interrupted after the sync, it prints `ssh root@192.168.1.69 docker restart forgejo`
+  and exits non-zero; a rerun would say "nothing to sync", so run that command yourself.
+  It refuses to run (before syncing) when `custom/` has uncommitted changes or `HEAD` does
+  not contain `origin/main`, so a stale checkout cannot overwrite a newer deployed file;
+  `--force` overrides that.
+  - It only sees `FORGEJO-ACTIONS-TASK` containers on the NAS runner. Jobs on another runner
+    (for example `arch-endeavor`) are invisible to it, so check the Actions page before
+    deploying a template change.
+  - `merge-wrap-button.js` is loaded by a plain `<script>` tag and is not cache-busted
+    (`wrap-commit.js` is, when the button imports it). After changing the button, hard-reload
+    the page.
 
 ## Upgrading Forgejo
 
