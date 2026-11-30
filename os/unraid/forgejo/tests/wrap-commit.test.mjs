@@ -31,6 +31,18 @@ test('normalises line endings, trailing space and blank lines', () => {
   assert.strictEqual(wrap('\n\na\t\n'), 'a');
 });
 
+test('leading whitespace of the first line goes, as Forgejo trims the body', () => {
+  assert.strictEqual(wrap('  hello\nworld'), 'hello\nworld');
+  assert.strictEqual(wrap('\thello'), 'hello');
+  assert.strictEqual(wrap(' \t\v\fhello'), 'hello');
+  assert.strictEqual(wrap('\n\n   - item\n   - two'), '- item\n   - two');
+  assert.strictEqual(wrap('  \n\t\n  hello'), 'hello');
+  for (const text of ['  hello\nworld', '\thello', '  ' + long]) {
+    const out = wrap(text);
+    assert.strictEqual(wrap(out), out);
+  }
+});
+
 test('a 72 column line is kept', () => {
   const line = words(14) + ' ' + 'a'.repeat(2);
   assert.strictEqual(columns(line), 72);
@@ -119,7 +131,7 @@ test('a list inside a quote continues with the quote and the marker width', () =
 });
 
 test('a plain indented line keeps its indentation', () => {
-  const out = lines(wrap('  ' + long));
+  const out = lines(wrap('intro\n  ' + long)).slice(1);
   assert.ok(out.length > 1);
   for (const line of out) {
     assert.ok(line.startsWith('  aaaa'));
@@ -153,7 +165,7 @@ test('exempt lines stay as they are, however long', () => {
     'tab code': 'para\n\n\t' + long,
     'table row': '| ' + long + ' |',
     html: '<summary>' + long + '</summary>',
-    'indented html': '  <p>' + long,
+    'indented html': 'intro\n  <p>' + long,
     heading: '## ' + long,
     'link reference': '[ref]: https://x ' + long,
     'fence in a quote': '> ```\n> ' + long + '\n> ```',
@@ -279,6 +291,31 @@ test('an escaped backslash before a backtick leaves the backtick live', () => {
     wrap(words(12) + ' \\\\' + span + ' ffff'),
     words(12) + '\n\\\\' + span + ' ffff',
   );
+});
+
+test('a form feed or vertical tab at a split point is dropped like a tab', () => {
+  for (const c of ['\f', '\v']) {
+    const before = wrap('a'.repeat(60) + c + ' ' + 'b'.repeat(30));
+    assert.strictEqual(before, 'a'.repeat(60) + '\n' + 'b'.repeat(30));
+    assert.strictEqual(wrap(before), before);
+    const after = wrap('a'.repeat(60) + ' ' + c + 'b'.repeat(30));
+    assert.strictEqual(after, 'a'.repeat(60) + '\n' + 'b'.repeat(30));
+    assert.strictEqual(wrap(after), after);
+    const inList = wrap('- ' + 'a'.repeat(60) + c + ' ' + 'b'.repeat(30));
+    assert.strictEqual(inList, '- ' + 'a'.repeat(60) + '\n  ' + 'b'.repeat(30));
+    assert.strictEqual(wrap(inList), inList);
+  }
+});
+
+test('a word glued to a span that straddles column 72 is split off before it', () => {
+  const text = 'a'.repeat(70) + ' `b c` tail';
+  const out = wrap(text);
+  assert.strictEqual(out, 'a'.repeat(70) + '\n`b c` tail');
+  assert.strictEqual(wrap(out), out);
+  const glued = 'a'.repeat(70) + '`b c` tail';
+  const gluedOut = wrap(glued);
+  assert.strictEqual(wrap(gluedOut), gluedOut);
+  assert.ok(lines(gluedOut).every((line) => !/[ \t]$/.test(line)), gluedOut);
 });
 
 test('a span that cannot fit on a line is split like any other text', () => {

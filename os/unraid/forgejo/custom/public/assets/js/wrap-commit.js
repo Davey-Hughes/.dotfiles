@@ -12,12 +12,17 @@ const EXEMPT = /^(?:[ \t]*[|<]| {0,3}#{1,6}(?: |$)| {0,3}\[[^\]]+\]:)/;
 // fence on the next pass, which changes how its neighbours are treated.
 const BLOCK_START = /^(?:[-*+]|\d{1,9}[.)]|#{1,6})(?: |$)|^>|^(?:`{3,}|~{3,})/;
 
+const BLANK = (c) => c === ' ' || c === '\t' || c === '\v' || c === '\f';
+
 // Same cleanup git's whitespace mode applies, so the result is a fixed point
-// of it and a squash commit equals the message byte for byte.
+// of it and a squash commit equals the message byte for byte. Forgejo also
+// trims the whole body before git sees it, so the first line loses its
+// leading whitespace too.
 function normalise(text) {
   const out = [];
   for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
-    const line = raw.replace(/[ \t\v\f]+$/, '');
+    let line = raw.replace(/[ \t\v\f]+$/, '');
+    if (out.length === 0) line = line.replace(/^[ \t\v\f]+/, '');
     if (line === '' && (out.length === 0 || out[out.length - 1] === '')) continue;
     out.push(line);
   }
@@ -90,9 +95,9 @@ function codeSpanMask(cur, start, maxLength) {
 function splitPoint(cur, start, inSpan) {
   const attempt = (i) => {
     let head = i;
-    while (cur[head - 1] === ' ' || cur[head - 1] === '\t') head--;
+    while (BLANK(cur[head - 1])) head--;
     let next = i;
-    while (next < cur.length && (cur[next] === ' ' || cur[next] === '\t')) next++;
+    while (next < cur.length && BLANK(cur[next])) next++;
     if (next >= cur.length) return null;
     if (BLOCK_START.test(cur.slice(next, next + 12).join(''))) return null;
     return { head, next };
