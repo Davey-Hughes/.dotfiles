@@ -1,0 +1,4 @@
+.env
+app.ini
+.runner
+*.bak
