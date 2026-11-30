@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  WIDTH,
+  buildMessage,
+  columns,
+  wrap,
+} from '../custom/public/assets/js/wrap-commit.js';
+
+const w = 'aaaa';
+const words = (n, word = w) => Array(n).fill(word).join(' ');
+const long = words(40);
+const lines = (s) => s.split('\n');
+
+test('width is 72 and columns counts code points', () => {
+  assert.strictEqual(WIDTH, 72);
+  assert.strictEqual(columns('abc'), 3);
+  assert.strictEqual(columns('⏭λ'), 2);
+  assert.strictEqual(columns('😀'), 1);
+});
+
+test('empty input gives an empty string', () => {
+  assert.strictEqual(wrap(''), '');
+  assert.strictEqual(wrap(' \n\n '), '');
+});
+
+test('normalises line endings, trailing space and blank lines', () => {
+  assert.strictEqual(wrap('a \r\nb\r\n\r\n\r\nc\n\n'), 'a\nb\n\nc');
+  assert.strictEqual(wrap('a\rb'), 'a\nb');
+  assert.strictEqual(wrap('\n\na\t\n'), 'a');
+});
+
+test('a 72 column line is kept', () => {
+  const line = words(14) + ' ' + 'a'.repeat(2);
+  assert.strictEqual(columns(line), 72);
+  assert.strictEqual(wrap(line), line);
+});
+
+test('splits at the last space at or before column 72', () => {
+  assert.strictEqual(
+    wrap(words(19)),
+    words(14) + '\n' + words(5),
+  );
+});
+
+test('splits at a space that is exactly at index 72', () => {
+  const head = words(14) + ' ' + 'b'.repeat(2);
+  assert.strictEqual(columns(head), 72);
+  assert.strictEqual(wrap(head + ' tail'), head + '\ntail');
+});
+
+test('a word longer than 72 goes on its own line', () => {
+  const url = 'https://example.com/' + 'a'.repeat(80);
+  assert.strictEqual(wrap('see ' + url), 'see\n' + url);
+  assert.strictEqual(wrap(url), url);
+  assert.strictEqual(wrap('a'.repeat(100)), 'a'.repeat(100));
+  assert.strictEqual(wrap(url + ' tail'), url + '\ntail');
+});
+
+test('counts code points, not UTF-16 units', () => {
+  assert.strictEqual(
+    wrap(words(37, 'λ')),
+    words(36, 'λ') + '\nλ',
+  );
+  const emoji = words(36, '⏭');
+  assert.strictEqual(columns(emoji), 71);
+  assert.strictEqual(wrap(emoji), emoji);
+  const astral = words(37, '😀');
+  assert.strictEqual(wrap(astral), words(36, '😀') + '\n😀');
+});
+
+test('list items continue indented by the marker width', () => {
+  for (const [marker, pad] of [
+    ['- ', 2],
+    ['* ', 2],
+    ['+ ', 2],
+    ['12. ', 4],
+    ['1) ', 3],
+  ]) {
+    const out = lines(wrap(marker + long));
+    assert.ok(out.length > 1, marker);
+    assert.ok(out[0].startsWith(marker + w), marker);
+    for (const line of out.slice(1)) {
+      assert.ok(line.startsWith(' '.repeat(pad) + w), marker);
+      assert.ok(!line.startsWith(' '.repeat(pad + 1)), marker);
+    }
+    for (const line of out) assert.ok(columns(line) <= WIDTH, marker);
+  }
+});
+
+test('nested list items indent from their own marker', () => {
+  const out = lines(wrap('- a\n  - ' + long));
+  assert.strictEqual(out[0], '- a');
+  assert.ok(out[1].startsWith('  - aaaa'));
+  for (const line of out.slice(2)) assert.ok(line.startsWith('    aaaa'));
+});
+
+test('block quotes continue with the same prefix', () => {
+  const out = lines(wrap('> ' + long));
+  assert.ok(out.length > 1);
+  for (const line of out) {
+    assert.ok(line.startsWith('> aaaa'));
+    assert.ok(columns(line) <= WIDTH);
+  }
+  const nested = lines(wrap('> > ' + long));
+  for (const line of nested) assert.ok(line.startsWith('> > aaaa'));
+});
+
+test('a list inside a quote continues with the quote and the marker width', () => {
+  const out = lines(wrap('> - ' + long));
+  assert.ok(out.length > 1);
+  assert.ok(out[0].startsWith('> - aaaa'));
+  for (const line of out.slice(1)) {
+    assert.ok(line.startsWith('>   aaaa'));
+    assert.ok(!line.startsWith('>    '));
+  }
+  for (const line of out) assert.ok(columns(line) <= WIDTH);
+});
+
+test('a plain indented line keeps its indentation', () => {
+  const out = lines(wrap('  ' + long));
+  assert.ok(out.length > 1);
+  for (const line of out) {
+    assert.ok(line.startsWith('  aaaa'));
+    assert.ok(columns(line) <= WIDTH);
+  }
+});
+
+test('a line indented by the marker width continues the list item', () => {
+  const out = lines(wrap('- item\n    ' + long));
+  assert.strictEqual(out[0], '- item');
+  assert.ok(out.length > 2);
+  for (const line of out.slice(1)) {
+    assert.ok(line.startsWith('    aaaa'));
+    assert.ok(!line.startsWith('     '));
+    assert.ok(columns(line) <= WIDTH);
+  }
+});
+
+test('a blank line ends the list item, so deep indent is code again', () => {
+  const code = '    ' + long;
+  assert.strictEqual(wrap('- item\n\n' + code), '- item\n\n' + code);
+});
+
+test('exempt lines stay as they are, however long', () => {
+  const cases = {
+    'backtick fence': '```\n' + long + '\n```',
+    'tilde fence': '~~~\n' + long + '\n~~~',
+    'fence with info': '```js\n' + long + '\n```',
+    'longer closing fence': '```\n' + long + '\n````',
+    'indented code': 'para\n\n    ' + long,
+    'tab code': 'para\n\n\t' + long,
+    'table row': '| ' + long + ' |',
+    html: '<summary>' + long + '</summary>',
+    'indented html': '  <p>' + long,
+    heading: '## ' + long,
+    'link reference': '[ref]: https://x ' + long,
+    'fence in a quote': '> ```\n> ' + long + '\n> ```',
+    'fence in a list item': '- item\n  ```\n  ' + long + '\n  ```',
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    assert.ok(columns(long) > 100);
+    assert.strictEqual(wrap(text), text, name);
+  }
+});
+
+test('a fence is not closed by a different marker or a shorter one', () => {
+  const text = '```\n~~~\n' + long + '\n``\n```';
+  assert.strictEqual(wrap(text), text);
+  const text2 = '````\n```\n' + long + '\n````';
+  assert.strictEqual(wrap(text2), text2);
+});
+
+test('text after a closed fence wraps again', () => {
+  const out = wrap('```\nx\n```\n' + long);
+  assert.strictEqual(lines(out)[3], words(14));
+});
+
+test('three backticks in the middle of a line are not a fence', () => {
+  const out = wrap('```inline```\n' + long + '\n' + long);
+  assert.ok(lines(out).every((line) => columns(line) <= WIDTH));
+});
+
+test('a long line is not split before a Markdown block marker', () => {
+  const head = 'x'.repeat(70);
+  assert.strictEqual(wrap(head + ' - tail'), head + ' -\ntail');
+  assert.strictEqual(wrap(head + ' 2026. tail'), head + ' 2026.\ntail');
+  assert.strictEqual(wrap(head + ' # tail'), head + ' #\ntail');
+  assert.strictEqual(wrap(head + ' ``` tail'), head + ' ```\ntail');
+  assert.strictEqual(wrap(head + ' >tail'), head + ' >tail');
+  assert.strictEqual(wrap(head + ' #12 tail'), head + '\n#12 tail');
+});
+
+test('lines are not joined, and short lines stay as they are', () => {
+  const text = 'one\ntwo\n\n- three\nfour';
+  assert.strictEqual(wrap(text), text);
+});
+
+test('interior runs of spaces survive; only the split point loses them', () => {
+  assert.strictEqual(wrap('a  b'), 'a  b');
+  const out = wrap(words(14) + '    ' + words(5));
+  assert.strictEqual(out, words(14) + '\n' + words(5));
+});
+
+test('wrap is idempotent on a mix of everything', () => {
+  const fixture = [
+    long,
+    '',
+    '- ' + long,
+    '12. ' + long,
+    '1) ' + long,
+    '- item',
+    '    ' + long,
+    '  - nested ' + long,
+    '',
+    '> ' + long,
+    '> - ' + long,
+    '> > ' + long,
+    '  ' + long,
+    '',
+    '```',
+    long,
+    '```',
+    '~~~',
+    long,
+    '~~~',
+    '',
+    '    ' + long,
+    '| ' + long + ' |',
+    '<summary>' + long + '</summary>',
+    '## ' + long,
+    '[ref]: https://x ' + long,
+    'x'.repeat(70) + ' - tail',
+    'y'.repeat(69) + ' 12. ' + long,
+    'z'.repeat(70) + ' ``` ' + long,
+    'para ' + 'q'.repeat(66) + ' - not a list ' + long,
+    '    indented code after a wrapped paragraph ' + long,
+    'https://example.com/' + 'a'.repeat(100) + ' ' + long,
+    '- https://example.com/' + 'a'.repeat(100) + ' ' + long,
+    words(37, 'λ'),
+    'a \r',
+    '',
+    '',
+  ].join('\n');
+  const once = wrap(fixture);
+  assert.notStrictEqual(once, fixture);
+  assert.strictEqual(wrap(once), once);
+});
+
+test('wrap changes only line breaks and whitespace', () => {
+  const fixture = [long, '- ' + long, '  ' + long, '```', long, '```'].join('\n');
+  const strip = (s) => s.replace(/\s/g, '');
+  assert.strictEqual(strip(wrap(fixture)), strip(fixture));
+});
+
+test('buildMessage with an empty description', () => {
+  assert.deepStrictEqual(
+    buildMessage({ number: 12, title: '  Fix it ', description: '' }),
+    {
+      subject: 'Fix it (#12)',
+      body: '',
+      message: 'Fix it (#12)',
+      subjectTooLong: false,
+    },
+  );
+});
+
+test('buildMessage treats a missing description as empty', () => {
+  const built = buildMessage({ number: 3, title: 'T' });
+  assert.strictEqual(built.body, '');
+  assert.strictEqual(built.message, 'T (#3)');
+});
+
+test('buildMessage joins the subject and the wrapped description', () => {
+  const description = long + '\r\n\r\n\r\n- ' + long;
+  const built = buildMessage({ number: 7, title: 'Title', description });
+  assert.strictEqual(built.subject, 'Title (#7)');
+  assert.strictEqual(built.body, wrap(description));
+  assert.strictEqual(built.message, built.subject + '\n\n' + built.body);
+});
+
+test('buildMessage never wraps or shortens the subject', () => {
+  const title = words(30);
+  const built = buildMessage({ number: 1, title, description: 'd' });
+  assert.strictEqual(built.subject, title + ' (#1)');
+  assert.strictEqual(built.subjectTooLong, true);
+});
+
+test('subjectTooLong flips between 72 and 73 columns', () => {
+  const at72 = buildMessage({ number: 1, title: 'a'.repeat(72 - 5), description: '' });
+  assert.strictEqual(columns(at72.subject), 72);
+  assert.strictEqual(at72.subjectTooLong, false);
+  const at73 = buildMessage({ number: 1, title: 'a'.repeat(73 - 5), description: '' });
+  assert.strictEqual(columns(at73.subject), 73);
+  assert.strictEqual(at73.subjectTooLong, true);
+});
+
+test('subjectTooLong counts code points', () => {
+  const built = buildMessage({ number: 1, title: 'λ'.repeat(72 - 5), description: '' });
+  assert.strictEqual(built.subjectTooLong, false);
+});
