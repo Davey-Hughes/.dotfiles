@@ -236,6 +236,98 @@ test('a deeper line does not close a fence', () => {
   assert.strictEqual(wrap(text), text);
 });
 
+test('a split keeps an inline code span whole', () => {
+  const span = '`pr-title / check (pull_request)`';
+  const text = '- ' + words(12) + ' ' + span + '; and then more words';
+  const old = text.slice(0, text.lastIndexOf(' ', 72));
+  assert.ok(old.endsWith('`pr-title'), 'a plain wrap would cut the span');
+  assert.strictEqual(
+    wrap(text),
+    '- ' + words(12) + '\n  ' + span + '; and then more words',
+  );
+});
+
+test('a double backtick span holding a single backtick stays whole', () => {
+  const span = '``a ` bbbbbbbbbb c``';
+  assert.strictEqual(
+    wrap(words(12) + ' ' + span + ' tail'),
+    words(12) + '\n' + span + ' tail',
+  );
+});
+
+test('an unmatched backtick does not stop a split', () => {
+  assert.strictEqual(
+    wrap(words(12) + ' `aaaa bbbb cccc dddd eeee ffff gggg'),
+    words(12) + ' `aaaa bbbb\ncccc dddd eeee ffff gggg',
+  );
+  assert.strictEqual(
+    wrap(words(12) + ' ``aaaa bbbb cccc ` dddd eeee ffff gggg'),
+    words(12) + ' ``aaaa bbbb\ncccc ` dddd eeee ffff gggg',
+  );
+});
+
+test('a backslash escaped backtick does not open a span', () => {
+  assert.strictEqual(
+    wrap(words(12) + ' \\`aaaa bbbb cccc dddd eeee` ffff'),
+    words(12) + ' \\`aaaa bbbb\ncccc dddd eeee` ffff',
+  );
+});
+
+test('an escaped backslash before a backtick leaves the backtick live', () => {
+  const span = '`aaaa bbbb cccc dddd eeee`';
+  assert.strictEqual(
+    wrap(words(12) + ' \\\\' + span + ' ffff'),
+    words(12) + '\n\\\\' + span + ' ffff',
+  );
+});
+
+test('a span that cannot fit on a line is split like any other text', () => {
+  const span = '`' + words(25) + '`';
+  assert.ok(columns(span) > WIDTH);
+  assert.strictEqual(wrap(span), '`' + words(14) + '\n' + words(11) + '`');
+  assert.strictEqual(
+    wrap('- ' + span),
+    '- `' + words(14) + '\n  ' + words(11) + '`',
+  );
+  const intro = lines(wrap('intro ' + span + ' outro'));
+  assert.ok(intro[0].startsWith('intro `aaaa aaaa'), intro.join('\n'));
+  assert.ok(intro.every((line) => columns(line) <= WIDTH), intro.join('\n'));
+});
+
+test('a span too long for a line of its own is not moved first', () => {
+  const text =
+    'Run with `REDEXTAPE_PROBE=1` (`pnpm exec vitest run --project browser' +
+    ' tests/browser/buffer-affordability.test.ts` in a scope): exit 0.';
+  assert.strictEqual(
+    wrap(text),
+    'Run with `REDEXTAPE_PROBE=1` (`pnpm exec vitest run --project browser\n' +
+      'tests/browser/buffer-affordability.test.ts` in a scope): exit 0.',
+  );
+});
+
+test('a span whose first space is past column 72 is split there', () => {
+  const text = '`' + 'a'.repeat(75) + ' bbb` tail';
+  assert.strictEqual(wrap(text), '`' + 'a'.repeat(75) + '\nbbb` tail');
+});
+
+test('a split inside a span does not re-pair the later backticks', () => {
+  const text =
+    '- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64' +
+    ' --fail-under-lines 90` after `cargo llvm-cov clean`, as CI runs it:' +
+    ' exit 0, 95.57% of lines; `ll_text.rs` 96.83%, `shared.rs` 100%.';
+  const out = wrap(text);
+  assert.ok(out.includes('`cargo llvm-cov clean`'), out);
+  assert.ok(out.includes('`ll_text.rs`') && out.includes('`shared.rs`'), out);
+  assert.ok(lines(out).every((line) => columns(line) <= WIDTH), out);
+  assert.strictEqual(wrap(out), out);
+});
+
+test('the spaces of a span in a quote or list item are not split points', () => {
+  const span = '`pr-title / check (pull_request)`';
+  const text = '> ' + words(12) + ' ' + span + ' more';
+  assert.strictEqual(wrap(text), '> ' + words(12) + '\n> ' + span + ' more');
+});
+
 test('wrap is idempotent on a mix of everything', () => {
   const fixture = [
     long,
@@ -273,6 +365,19 @@ test('wrap is idempotent on a mix of everything', () => {
     '- https://example.com/' + 'a'.repeat(100) + ' ' + long,
     words(37, 'λ'),
     'a \r',
+    '- ' + words(12) + ' `pr-title / check (pull_request)`; and then more words',
+    words(12) + ' ``a ` bbbbbbbbbb c`` tail',
+    words(12) + ' `aaaa bbbb cccc dddd eeee ffff gggg',
+    words(12) + ' \\`aaaa bbbb cccc dddd eeee` ffff',
+    'intro `' + words(25) + '` outro',
+    '`' + words(25) + '` ' + words(12),
+    '`' + 'a'.repeat(75) + ' bbb` tail',
+    '- `' + words(25) + '` tail',
+    '- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64' +
+      ' --fail-under-lines 90` after `cargo llvm-cov clean`, as CI runs it:' +
+      ' exit 0, 95.57% of lines; `ll_text.rs` 96.83%, `shared.rs` 100%.',
+    words(14) + ' ```a b c d e f``` ' + words(5),
+    '> - ' + words(11) + ' `a b c d e f g h` ' + words(5),
     'a'.repeat(60) + '\t ' + 'b'.repeat(30),
     'a'.repeat(60) + ' \t' + 'b'.repeat(30),
     '- ' + 'a'.repeat(60) + ' \t ' + 'b'.repeat(30),

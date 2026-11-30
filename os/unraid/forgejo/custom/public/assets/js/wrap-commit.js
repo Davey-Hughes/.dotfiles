@@ -37,7 +37,57 @@ function closesFence(rest, fence) {
   return indentColumns(m[1]) <= Math.max(3, fence.indent);
 }
 
-function splitPoint(cur, start) {
+// CommonMark code spans: a run of N backticks opens a span that ends at the
+// next run of exactly N; an unmatched run, or one escaped by a backslash
+// outside a span, is literal. Splitting inside a span would break it across
+// lines. A span too long for a line of its own is not protected: it is split
+// wherever it falls, and moving it to a fresh line first would only add a break.
+function codeSpanMask(cur, start, maxLength) {
+  const mask = new Array(cur.length).fill(false);
+  const runEnd = (i) => {
+    let j = i;
+    while (cur[j] === '`') j++;
+    return j;
+  };
+  let i = start;
+  while (i < cur.length) {
+    if (cur[i] !== '`') {
+      i++;
+      continue;
+    }
+    let slashes = 0;
+    while (cur[i - 1 - slashes] === '\\') slashes++;
+    if (slashes % 2 === 1) {
+      i++;
+      continue;
+    }
+    const open = runEnd(i);
+    const size = open - i;
+    let k = open;
+    let close = -1;
+    while (k < cur.length) {
+      if (cur[k] !== '`') {
+        k++;
+        continue;
+      }
+      const end = runEnd(k);
+      if (end - k === size) {
+        close = end;
+        break;
+      }
+      k = end;
+    }
+    if (close < 0) {
+      i = open;
+      continue;
+    }
+    if (close - i <= maxLength) mask.fill(true, i, close);
+    i = close;
+  }
+  return mask;
+}
+
+function splitPoint(cur, start, inSpan) {
   const attempt = (i) => {
     let head = i;
     while (cur[head - 1] === ' ' || cur[head - 1] === '\t') head--;
@@ -47,28 +97,41 @@ function splitPoint(cur, start) {
     if (BLOCK_START.test(cur.slice(next, next + 12).join(''))) return null;
     return { head, next };
   };
-  for (let i = Math.min(WIDTH, cur.length - 1); i > start; i--) {
-    if (cur[i] !== ' ') continue;
-    const found = attempt(i);
-    if (found) return found;
-  }
-  for (let i = WIDTH + 1; i < cur.length; i++) {
-    if (cur[i] !== ' ') continue;
-    const found = attempt(i);
-    if (found) return found;
-  }
-  return null;
+  const before = (spans) => {
+    for (let i = Math.min(WIDTH, cur.length - 1); i > start; i--) {
+      if (cur[i] !== ' ' || (spans && inSpan[i])) continue;
+      const found = attempt(i);
+      if (found) return found;
+    }
+    return null;
+  };
+  const after = () => {
+    for (let i = WIDTH + 1; i < cur.length; i++) {
+      if (cur[i] !== ' ') continue;
+      const found = attempt(i);
+      if (found) return found;
+    }
+    return null;
+  };
+  // A span is split only when no other space at or before column 72 exists.
+  // Preferring a space after column 72 outside the span would leave a line the
+  // next pass splits inside the span, so the result would not be stable.
+  return before(true) ?? before(false) ?? after();
 }
 
 function splitLine(line, prefixLength, continuation, out) {
   const pad = [...continuation];
   let cur = [...line];
+  // Found once for the whole line: after a split inside a span, the rest must
+  // not be rescanned, or its closing backtick would pair with the next span.
+  let inSpan = codeSpanMask(cur, prefixLength, WIDTH - pad.length);
   let start = prefixLength;
   while (cur.length > WIDTH) {
-    const at = splitPoint(cur, start);
+    const at = splitPoint(cur, start, inSpan);
     if (!at) break;
     out.push(cur.slice(0, at.head).join(''));
     cur = [...pad, ...cur.slice(at.next)];
+    inSpan = [...pad.map(() => false), ...inSpan.slice(at.next)];
     start = pad.length;
   }
   out.push(cur.join(''));
