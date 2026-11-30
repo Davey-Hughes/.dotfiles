@@ -1,0 +1,102 @@
+# Self-hosted git + CI + container registry.
+# Forgejo + Postgres + Forgejo Actions runner + filebrowser.
+# Tuned for Unraid. Sits behind your existing reverse proxy + HTTPS.
+# Fill in domains + secrets (.env, see .env.example) before `docker compose up -d`.
+# See README.md for full setup.
+
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:16.0.2
+    container_name: forgejo
+    restart: unless-stopped
+    depends_on:
+      - db
+    ports:
+      - "55010:3000"                              # web UI  -> proxy forge.example.com here
+      - "2222:22"                                 # git over SSH (optional; drop if HTTPS-only)
+    environment:
+      USER_UID: 1000
+      USER_GID: 1000
+      FORGEJO__server__ROOT_URL: "https://forge.daveynet.xyz/"
+      FORGEJO__server__SSH_DOMAIN: "git.daveynet.xyz"
+      FORGEJO__server__SSH_PORT: "22"             # advertised SSH port (matches host map above)
+      FORGEJO__service__DISABLE_REGISTRATION: "true"   # invite/admin-only accounts
+      FORGEJO__actions__ENABLED: "true"           # turn on Forgejo Actions (CI)
+      # Theme allowlist. Users pick their own in Settings -> Appearance; DEFAULT_THEME
+      # (unset, so forgejo-auto) only covers accounts that never chose and logged-out visitors.
+      # First 12 are built in. The rest are CSS files in
+      # /mnt/user/appdata/forgejo/data/gitea/public/assets/css/ -- name = filename minus
+      # "theme-" and ".css", so a rename there must be mirrored here or the entry silently
+      # vanishes from the dropdown. Catppuccin/Evergarden ship for Gitea and omit ~75 vars
+      # Forgejo 15 added (--steel-*, --color-ansi-*, --color-console-*); the copies here have
+      # those backfilled from Forgejo's own themes, else the CI log console renders unstyled.
+      # The tokyonight-* set has no upstream: build_tokyonight.py (next to this file) generates
+      # it FROM theme-forgejo-{dark,light}.css, so it is complete by construction, not patched.
+      FORGEJO__ui__THEMES: "forgejo-auto,forgejo-light,forgejo-dark,gitea-auto,gitea-light,gitea-dark,forgejo-auto-deuteranopia-protanopia,forgejo-light-deuteranopia-protanopia,forgejo-dark-deuteranopia-protanopia,forgejo-auto-tritanopia,forgejo-light-tritanopia,forgejo-dark-tritanopia,draculalucard,dracula,alucard,gruvbox,catppuccin-mauve-auto,catppuccin-latte-mauve,catppuccin-frappe-mauve,catppuccin-macchiato-mauve,catppuccin-mocha-mauve,evergarden-winter-purple,evergarden-spring-purple,evergarden-summer-purple,evergarden-fall-purple,tokyonight-auto,tokyonight-night,tokyonight-storm,tokyonight-moon,tokyonight-day"
+      FORGEJO__database__DB_TYPE: "postgres"
+      FORGEJO__database__HOST: "db:5432"
+      FORGEJO__database__NAME: "forgejo"
+      FORGEJO__database__USER: "forgejo"
+      FORGEJO__database__PASSWD: "${DB_PASSWORD}"
+    volumes:
+      - /mnt/user/appdata/forgejo/data:/data
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+
+  db:
+    image: postgres:18
+    container_name: forgejo-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forgejo
+      POSTGRES_PASSWORD: "${DB_PASSWORD}"
+      POSTGRES_DB: forgejo
+    volumes:
+      - /mnt/user/appdata/forgejo/postgres:/var/lib/postgresql
+
+  runner:
+    image: code.forgejo.org/forgejo/runner:12
+    container_name: forgejo-runner
+    # Docker SIGKILLs at 10s by default, which would cut the runner off mid-drain.
+    # Must be >= [runner].shutdown_timeout in /mnt/user/appdata/forgejo/runner/config.yml.
+    stop_grace_period: 30m
+    restart: unless-stopped
+    user: "0:0"
+    # NOTE: dropped `user: "1000:1000"`. The host docker socket is root-owned on
+    # Unraid, so UID 1000 can't use it — the runner needs to run as root here.
+    depends_on:
+      - forgejo
+    environment:
+      RUNNER_REGISTRATION_TOKEN: "${RUNNER_REGISTRATION_TOKEN}"
+      # DOCKER_HOST removed — the runner now auto-detects the mounted host socket.
+    volumes:
+      - /mnt/user/appdata/forgejo/runner:/data
+      - /var/run/docker.sock:/var/run/docker.sock       # <- host daemon
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cd /data
+        if [ ! -f .runner ]; then
+          echo "Registering runner with Forgejo...";
+          forgejo-runner register --no-interactive \
+            --instance http://forgejo:3000 \
+            --token "$$RUNNER_REGISTRATION_TOKEN" \
+            --name unraid-runner;
+        fi
+        exec forgejo-runner daemon --config /data/config.yml
+
+  filebrowser:
+    image: gtstef/filebrowser:stable
+    container_name: filebrowser
+    restart: unless-stopped
+    user: "0:3000"
+    ports:
+      - "55021:80"
+    volumes:
+      - /mnt/user/appdata/filebrowser/srv:/srv
+      - /mnt/user/appdata/filebrowser:/home/filebrowser/data
+
+
+networks:
+  default:
+    name: forgejo_net

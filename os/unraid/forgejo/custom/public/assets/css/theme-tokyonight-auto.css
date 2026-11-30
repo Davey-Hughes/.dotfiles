@@ -1,0 +1,2 @@
+@import "./theme-tokyonight-day.css" (prefers-color-scheme: light);
+@import "./theme-tokyonight-night.css" (prefers-color-scheme: dark);

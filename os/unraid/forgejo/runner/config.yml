@@ -1,0 +1,35 @@
+container:
+  network: forgejo_net
+  docker_host: "automount"
+  options: "--cpus 4"
+  # Named volumes a workflow may mount into its job container. Unset, the default is an empty
+  # list and the runner drops every volume a job asks for with only a warning in its own log.
+  # taiyaku's CI keeps cargo's registry and each Rust job's target dir in volumes named
+  # taiyaku-ci-* (its docs/ci.md, "Caching"). The glob matches the volume NAME; a host path
+  # does not match it, so this allows no bind mount.
+  valid_volumes:
+    - "taiyaku-ci-*"
+runner:
+  capacity: 2
+  # `docker` is shared with the Arch peer runner (arch-endeavor), so ordinary jobs go to
+  # whichever runner is free — that is the offload.
+  #
+  # `unraid` is exclusive to this box. Pin a job here with `runs-on: unraid`. Worth doing for
+  # ws-sim's build+push job: its ~40 GB BuildKit cache lives on this daemon and would be cold
+  # on any other runner, and WUD watches this host's image store.
+  #
+  # Labels set here OVERRIDE the ones baked into .runner and are re-declared to Forgejo when
+  # the daemon starts.
+  labels: ["docker", "unraid"]
+
+  # WITHOUT THIS KEY THE DEFAULT IS 0s, NOT 3h.
+  # `forgejo-runner generate-config` prints `shutdown_timeout: 3h`, but that is the template's
+  # suggested value, not the runtime default. Unset means SIGTERM cancels running jobs
+  # instantly — confirmed in this runner's own log on 2026-08-01:
+  #   "waiting [runner].shutdown_timeout=0s for running jobs to complete"
+  #   "runner: cancelled in progress jobs during shutdown"
+  # With this set, `docker stop -t <n>` actually drains: the runner finishes in-flight jobs
+  # first. Keep the -t value >= this, or docker SIGKILLs mid-drain.
+  # This also protects the prune_ci_caches User Script, which stops the runner to reset the
+  # actions/cache store.
+  shutdown_timeout: 30m

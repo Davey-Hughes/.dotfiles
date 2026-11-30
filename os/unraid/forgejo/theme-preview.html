@@ -1,0 +1,172 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Tokyo Night / Forgejo preview</title>
+<link id="theme" rel="stylesheet" href="http://192.168.1.69:55010/assets/css/theme-tokyonight-night.css">
+<style>
+  /* Minimal stand-ins for Forgejo's layout so the theme vars have somewhere to land.
+     Every colour below comes from the theme file; nothing is hardcoded. */
+  body { background: var(--color-body); color: var(--color-text);
+         font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 0 0 40px; }
+  .nav { background: var(--color-nav-bg); padding: 10px 18px; display:flex; gap:18px;
+         align-items:center; border-bottom:1px solid var(--color-secondary); }
+  .nav a { color: var(--color-text-light); text-decoration:none; }
+  .wrap { max-width: 980px; margin: 18px auto; padding: 0 16px;
+          display:flex; flex-direction:column; gap:16px; }
+  .box { background: var(--color-box-body); border:1px solid var(--color-secondary);
+         border-radius:6px; overflow:hidden; }
+  .box-header { background: var(--color-box-header); padding:8px 14px; font-weight:600;
+                border-bottom:1px solid var(--color-secondary); }
+  .box-body { padding:14px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em;
+       color: var(--color-text-light-2); margin:0 0 6px; }
+  .btn { border:none; border-radius:5px; padding:7px 14px; font-weight:600; cursor:pointer; }
+  .btn.primary { background: var(--color-primary); color: var(--color-primary-contrast); }
+  .btn.secondary { background: var(--color-button); color: var(--color-text); }
+  .btn.red { background: var(--color-red); color:#fff; }
+  .label { display:inline-block; padding:2px 9px; border-radius:10px; font-size:12px;
+           background: var(--color-label-bg); color: var(--color-label-text); }
+  .badge-green { color: var(--color-green-badge); background: var(--color-green-badge-bg);
+                 padding:2px 9px; border-radius:10px; font-size:12px; }
+  .badge-red { color: var(--color-red-badge); background: var(--color-red-badge-bg);
+               padding:2px 9px; border-radius:10px; font-size:12px; }
+  .banner { padding:9px 13px; border-radius:5px; margin-bottom:7px; border:1px solid; }
+  .banner.success { background:var(--color-success-bg); border-color:var(--color-success-border); color:var(--color-success-text); }
+  .banner.error   { background:var(--color-error-bg);   border-color:var(--color-error-border);   color:var(--color-error-text); }
+  .banner.warning { background:var(--color-warning-bg); border-color:var(--color-warning-border); color:var(--color-warning-text); }
+  .banner.info    { background:var(--color-info-bg);    border-color:var(--color-info-border);    color:var(--color-info-text); }
+  pre, code, .console { font-family: ui-monospace, "JetBrains Mono", monospace; font-size:12.5px; }
+  .code-block { background: var(--color-markup-code-block); padding:12px; margin:0; overflow-x:auto; }
+  /* diff rows use Forgejo's own variables */
+  table.diff { width:100%; border-collapse:collapse; }
+  table.diff td { padding:1px 10px; white-space:pre; }
+  td.lineno { color: var(--color-text-light-3); text-align:right; user-select:none;
+              width:1%; border-right:1px solid var(--color-secondary); }
+  tr.add-code td { background: var(--color-diff-added-row-bg); }
+  tr.del-code td { background: var(--color-diff-removed-row-bg); }
+  tr.add-code td.lineno { border-right-color: var(--color-diff-added-row-border); }
+  tr.del-code td.lineno { border-right-color: var(--color-diff-removed-row-border); }
+  .added-word { background: var(--color-diff-added-word-bg); }
+  .removed-word { background: var(--color-diff-removed-word-bg); }
+  /* CI log console */
+  .console { background: var(--color-console-bg); color: var(--color-console-fg);
+             border:1px solid var(--color-console-border); border-radius:5px;
+             padding:12px; overflow-x:auto; }
+  .console .step { color: var(--color-console-fg-subtle); }
+  .a-red{color:var(--color-ansi-red)} .a-green{color:var(--color-ansi-green)}
+  .a-yellow{color:var(--color-ansi-yellow)} .a-blue{color:var(--color-ansi-blue)}
+  .a-magenta{color:var(--color-ansi-magenta)} .a-cyan{color:var(--color-ansi-cyan)}
+  .a-bred{color:var(--color-ansi-bright-red)} .a-bgreen{color:var(--color-ansi-bright-green)}
+  .a-bblue{color:var(--color-ansi-bright-blue)} .a-bcyan{color:var(--color-ansi-bright-cyan)}
+  .swatches { display:flex; flex-wrap:wrap; gap:5px; }
+  .sw { width:36px; height:26px; border-radius:3px; border:1px solid var(--color-secondary); }
+</style>
+</head>
+<body>
+<div class="nav">
+  <strong style="color:var(--color-primary)">forge</strong>
+  <a href="#">Dashboard</a><a href="#">Issues</a><a href="#">Pull Requests</a><a href="#">Explore</a>
+  <span style="margin-left:auto"><span class="label">v15.0.5</span></span>
+</div>
+
+<div class="wrap">
+  <div class="box">
+    <div class="box-header">Controls &amp; status</div>
+    <div class="box-body">
+      <p style="margin-top:0">
+        <button class="btn primary">Create Pull Request</button>
+        <button class="btn secondary">Cancel</button>
+        <button class="btn red">Delete</button>
+        <span class="label">enhancement</span>
+        <span class="badge-green">Open</span>
+        <span class="badge-red">Closed</span>
+      </p>
+      <div class="banner success">Build succeeded in 2m 14s</div>
+      <div class="banner error">Job failed: exit code 1</div>
+      <div class="banner warning">This branch is 3 commits behind main</div>
+      <div class="banner info">Rebase required before merging</div>
+      <p style="margin-bottom:0">
+        <a href="#" style="color:var(--color-primary)">a primary link</a> &middot;
+        <span style="color:var(--color-accent)">accent text</span> &middot;
+        <span style="color:var(--color-text-light-2)">muted secondary text</span>
+      </p>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="box-header">Syntax highlighting &mdash; .chroma</div>
+    <pre class="code-block"><code class="chroma"><span class="c1"># build_tokyonight.py -- excerpt</span>
+<span class="kn">import</span> <span class="nn">re</span>
+<span class="k">from</span> <span class="nn">pathlib</span> <span class="k">import</span> <span class="n">Path</span>
+
+<span class="nd">@dataclass</span>
+<span class="k">class</span> <span class="nc">Variant</span><span class="p">:</span>
+    <span class="n">name</span><span class="p">:</span> <span class="kt">str</span> <span class="o">=</span> <span class="s2">"night"</span>
+    <span class="n">stops</span><span class="p">:</span> <span class="kt">int</span> <span class="o">=</span> <span class="mi">17</span>
+    <span class="n">ratio</span><span class="p">:</span> <span class="kt">float</span> <span class="o">=</span> <span class="mf">0.226</span>
+
+    <span class="k">def</span> <span class="nf">ramp</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">anchors</span><span class="p">):</span>
+        <span class="sd">"""Fill the gaps in OKLab."""</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">anchors</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s1">'no anchors'</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">mix</span><span class="p">(</span><span class="o">*</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">anchors</span><span class="p">.</span><span class="n">items</span><span class="p">()}</span>
+</code></pre>
+  </div>
+
+  <div class="box">
+    <div class="box-header">Diff view</div>
+    <table class="diff">
+      <tr><td class="lineno">41</td><td> for stop, col in ramp.items():</td></tr>
+      <tr class="del-code"><td class="lineno">42</td><td>-    out[f"--steel-{stop}"] = <span class="removed-word">mix(body, hue, 0.22)</span></td></tr>
+      <tr class="add-code"><td class="lineno">42</td><td>+    out[f"--steel-{stop}"] = <span class="added-word">tint(body, hue, delta)</span></td></tr>
+      <tr class="add-code"><td class="lineno">43</td><td>+    # intensity now comes from the base theme</td></tr>
+      <tr><td class="lineno">44</td><td> return out</td></tr>
+    </table>
+  </div>
+
+  <div class="box">
+    <div class="box-header">CI log console &mdash; ANSI</div>
+    <div class="box-body" style="padding:10px">
+      <div class="console"><span class="step">[runner] job started</span>
+<span class="a-blue">==&gt;</span> <span class="a-bcyan">docker buildx build</span> --push --tag <span class="a-green">forge.daveynet.xyz/davey/ws-sim:latest</span>
+ <span class="a-magenta">#8</span> [builder 3/7] RUN npm ci
+ <span class="a-yellow">warning</span> deprecated subdependency
+ <span class="a-bgreen">✓</span> packages installed in <span class="a-cyan">18.4s</span>
+ <span class="a-red">error</span> <span class="a-bred">TS2345</span>: Argument of type 'string' is not assignable
+<span class="step">[runner] job failed in 2m14s</span></div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="box-header">Neutral ramp &amp; hues</div>
+    <div class="box-body">
+      <h2>neutral ramp</h2>
+      <div class="swatches" id="ramp"></div>
+      <h2 style="margin-top:12px">hues</h2>
+      <div class="swatches" id="hues"></div>
+      <h2 style="margin-top:12px">ansi</h2>
+      <div class="swatches" id="ansi"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const css = getComputedStyle(document.documentElement);
+  const put = (id, names) => {
+    document.getElementById(id).innerHTML = names.map(n => {
+      const v = css.getPropertyValue(n).trim();
+      return v ? `<div class="sw" style="background:${v}" title="${n} ${v}"></div>` : '';
+    }).join('');
+  };
+  const dark = css.getPropertyValue('--is-dark-theme').trim() === 'true';
+  put('ramp', dark
+    ? [900,850,800,750,700,650,600,550,500,450,400,350,300,250,200,150,100].map(s=>`--steel-${s}`)
+    : [50,100,150,200,250,300,350,400,450,500,550,600,650,700,750,800,850,900].map(s=>`--zinc-${s}`));
+  put('hues', ['red','orange','yellow','olive','green','teal','blue','violet','purple','pink','brown','gold'].map(h=>`--color-${h}`));
+  put('ansi', ['black','red','green','yellow','blue','magenta','cyan','white',
+    'bright-black','bright-red','bright-green','bright-yellow','bright-blue',
+    'bright-magenta','bright-cyan','bright-white'].map(a=>`--color-ansi-${a}`));
+</script>
+</body>
+</html>

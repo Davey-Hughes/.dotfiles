@@ -1,0 +1,8 @@
+# Intentionally a no-op.
+#
+# Compose Manager passes -f <override> to "docker compose" during its shutdown
+# routine. When the file is missing the command fails with exit code 1, the stack
+# is never stopped gracefully, and the OS kills it -- which is how a normal Unraid
+# shutdown gets flagged UNCLEAN. Every stack that had one of these stopped
+# cleanly; all ten without one failed.
+services: {}

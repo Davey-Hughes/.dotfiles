@@ -1,0 +1,30 @@
+# forgejo — the Forgejo stack on the Unraid NAS (192.168.1.69)
+
+Configuration for the Forgejo instance at `forge.daveynet.xyz`: Forgejo, Postgres and the
+Actions runner, run as a Docker Compose project by the Compose Manager plugin. Files were
+copied from the NAS as they were on 2026-11-30.
+
+## Files
+
+| Path here | Path on the NAS |
+|---|---|
+| `compose.yaml` | `/boot/config/plugins/compose.manager/projects/forgejo/compose.yaml` |
+| `compose.override.yaml` | `/boot/config/plugins/compose.manager/projects/forgejo/compose.override.yaml` (a no-op the plugin needs for a clean shutdown) |
+| `build_tokyonight.py`, `patch_themes.py`, `theme-preview.html` | same project directory; the scripts generate and patch the theme CSS |
+| `.env.example` | `.../projects/forgejo/.env`, variable names only; the real `.env` holds the secrets and is not tracked |
+| `runner/config.yml` | `/mnt/user/appdata/forgejo/runner/config.yml` |
+| `custom/` | `/mnt/user/appdata/forgejo/data/gitea/` (`GITEA_CUSTOM`, `/data/gitea` in the container) |
+
+`custom/public/assets/css/` holds the 18 theme files that are on the server. Forgejo serves
+`custom/public/assets/*` at `/assets/*`.
+
+Never commit `.env`, `app.ini`, the runner's `.runner` file, or any `.bak`.
+
+## Applying changes
+
+- Compose files: copy them to the Compose Manager project directory on the NAS, then update
+  the stack from the Compose Manager page (Docker tab). Compose Manager reads the files from
+  there; nothing deploys them from this repo.
+- Runner config: copy `runner/config.yml` to the appdata path above and restart the
+  `forgejo-runner` container.
+- `custom/`: `deploy.sh` (added later) syncs it to the NAS.
