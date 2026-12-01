@@ -171,6 +171,11 @@ else
 fi
 resolves_into_repo "$FAKE/.config/opencode/opencode.jsonc" "config/opencode/opencode.jsonc"
 resolves_into_repo "$FAKE/.config/opencode/plugins/tmux-status/tui.ts" "config/opencode/plugins/tmux-status/tui.ts"
+# One prep-pr skill, shared by every harness.
+resolves_into_repo "$FAKE/.config/opencode/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
+resolves_into_repo "$FAKE/.config/.claude/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
+# OpenClaw needs SKILL.md inside its skill directory, so the directory links.
+resolves_into_repo "$FAKE/.config/openclaw/skills/prep-pr" "config/codex/skills/prep-pr"
 resolves_into_repo "$FAKE/.tmux/resurrect-opencode.sh" "home/.tmux/resurrect-opencode.sh"
 # herdr-status.sh finds tmux-status.sh through the repo, from its resolved path.
 resolves_into_repo "$FAKE/.tmux/herdr-status.sh"   "home/.tmux/herdr-status.sh"

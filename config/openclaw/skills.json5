@@ -10,5 +10,8 @@
   load: {
     // Personal skills tracked beside this file (config/openclaw/skills/).
     extraDirs: ["~/.config/openclaw/skills"],
+    // skills/prep-pr links to the copy Claude, Codex and OpenCode share.
+    // Skill roots are containment boundaries, so trust that target explicitly.
+    allowSymlinkTargets: ["~/.dotfiles/config/codex/skills"],
   },
 }
