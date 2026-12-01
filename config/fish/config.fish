@@ -60,6 +60,16 @@ if command -q nvim
     set -x EDITOR nvim
 end
 
+# herdr sets TERM_PROGRAM=herdr in its panes, and Claude Code only prints OSC 8
+# hyperlinks for terminals on its own allowlist, so inside herdr its links were
+# plain text. As OSC 8 links they open in full from any row, even when they
+# wrap beside herdr's sidebar. Tools that honor FORCE_HYPERLINK also write link
+# escapes into piped output, which is why herdr leaves it unset.
+# https://github.com/herdrdev/herdr/issues/4748
+if test "$TERM_PROGRAM" = herdr
+    set -gx FORCE_HYPERLINK 1
+end
+
 if status is-interactive
     set -g fish_escape_delay_ms 10
 
