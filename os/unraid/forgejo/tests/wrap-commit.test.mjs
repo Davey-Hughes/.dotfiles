@@ -43,6 +43,33 @@ test('leading whitespace of the first line goes, as Forgejo trims the body', () 
   }
 });
 
+test('trims Go Unicode whitespace at the body boundaries', () => {
+  for (const space of ['\u00a0', '\u3000', '\u0085', '\u2028']) {
+    for (const text of [
+      `${space}hello\nworld`,
+      `hello\nworld${space}`,
+      `${space}\nhello\nworld\n${space}`,
+    ]) {
+      const out = wrap(text);
+      assert.strictEqual(out, 'hello\nworld');
+      assert.strictEqual(wrap(out), out);
+    }
+    assert.strictEqual(wrap(`${space}\n${space}`), '');
+  }
+});
+
+test('preserves interior Unicode whitespace and a boundary BOM', () => {
+  const body = '\ufefffirst\u00a0\n\u3000\n\u3000last\ufeff';
+  const out = wrap(` \n${body}\n\u00a0`);
+  assert.strictEqual(out, body);
+  assert.strictEqual(wrap(out), out);
+});
+
+test('does not split long lines at leading whitespace', () => {
+  const text = `first\n\n\v    ${'x'.repeat(75)}`;
+  assert.strictEqual(wrap(text), text);
+});
+
 test('a 72 column line is kept', () => {
   const line = words(14) + ' ' + 'a'.repeat(2);
   assert.strictEqual(columns(line), 72);

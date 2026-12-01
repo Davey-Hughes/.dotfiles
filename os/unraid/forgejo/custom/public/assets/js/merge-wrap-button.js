@@ -32,7 +32,10 @@ async function onClick(status) {
     status.textContent = 'Wrap to 72: could not load the wrapper.';
     return;
   }
-  const before = [page.titleField.value, page.bodyField.value];
+  const before = [
+    [page.titleField, page.titleField.value],
+    [page.bodyField, page.bodyField.value],
+  ];
   try {
     const { subject, body, subjectTooLong } = wrapper.buildMessage(page);
     setField(page.titleField, subject);
@@ -42,8 +45,13 @@ async function onClick(status) {
       status.textContent = `Subject is ${wrapper.columns(subject)} columns; shorten the PR title to ${room} or fewer.`;
     }
   } catch {
-    page.titleField.value = before[0];
-    page.bodyField.value = before[1];
+    for (const [field, value] of before) {
+      try {
+        setField(field, value);
+      } catch {
+        // Try restoring both models even if one input dispatch fails.
+      }
+    }
     status.textContent = 'Wrap to 72: could not build the message.';
   }
 }

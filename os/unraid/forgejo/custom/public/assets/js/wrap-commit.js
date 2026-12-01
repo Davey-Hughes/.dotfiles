@@ -14,19 +14,16 @@ const BLOCK_START = /^(?:[-*+]|\d{1,9}[.)]|#{1,6})(?: |$)|^>|^(?:`{3,}|~{3,})/;
 
 const BLANK = (c) => c === ' ' || c === '\t' || c === '\v' || c === '\f';
 
-// Same cleanup git's whitespace mode applies, so the result is a fixed point
-// of it and a squash commit equals the message byte for byte. Forgejo also
-// trims the whole body before git sees it, so the first line loses its
-// leading whitespace too.
 function normalise(text) {
+  // Forgejo's Go TrimSpace uses Unicode White_Space, which excludes BOM.
+  // Git's per-line cleanup only strips ASCII whitespace.
+  const body = text.replace(/\r\n?/g, '\n').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
   const out = [];
-  for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
-    let line = raw.replace(/[ \t\v\f]+$/, '');
-    if (out.length === 0) line = line.replace(/^[ \t\v\f]+/, '');
+  for (const raw of body.split('\n')) {
+    const line = raw.replace(/[ \t\v\f]+$/, '');
     if (line === '' && (out.length === 0 || out[out.length - 1] === '')) continue;
     out.push(line);
   }
-  while (out.length > 0 && out[out.length - 1] === '') out.pop();
   return out;
 }
 
@@ -96,6 +93,7 @@ function splitPoint(cur, start, inSpan) {
   const attempt = (i) => {
     let head = i;
     while (BLANK(cur[head - 1])) head--;
+    if (head === 0) return null;
     let next = i;
     while (next < cur.length && BLANK(cur[next])) next++;
     if (next >= cur.length) return null;
