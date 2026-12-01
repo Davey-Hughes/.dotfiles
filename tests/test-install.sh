@@ -40,14 +40,26 @@ git clone --quiet --no-hardlinks "$ROOT" "$FAKE/.dotfiles" || {
 # Locally, overlay uncommitted edits so this tests what you are about to commit
 # rather than what you last committed. Never fires in CI, where the tree is clean.
 if [ -n "$(git status --porcelain)" ]; then
+  # Deletions first: a directory replaced by a symlink must be emptied before
+  # the link can take its place, and removing its old files afterwards would
+  # follow the new link.
+  deleted=$({ git diff --cached --name-only --diff-filter=D; git diff --name-only --diff-filter=D; } | sort -u)
   while IFS= read -r f; do
-    [ -f "$ROOT/$f" ] || continue          # skip deletions
+    [ -n "$f" ] && rm -f "$FAKE/.dotfiles/$f"
+  done <<< "$deleted"
+  while IFS= read -r f; do
+    grep -Fxq -- "$f" <<< "$deleted" && continue
+    [ -f "$ROOT/$f" ] || [ -L "$ROOT/$f" ] || continue
     case "$f" in */*) mkdir -p "$FAKE/.dotfiles/${f%/*}" ;; esac
-    cp "$ROOT/$f" "$FAKE/.dotfiles/$f"
+    # -P keeps tracked symlinks as links. rmdir clears a directory the link
+    # replaces; it only succeeds once the deletions above have emptied it.
+    if [ -d "$FAKE/.dotfiles/$f" ] && [ ! -L "$FAKE/.dotfiles/$f" ]; then
+      rmdir "$FAKE/.dotfiles/$f"
+    else
+      rm -f "$FAKE/.dotfiles/$f"
+    fi
+    cp -P "$ROOT/$f" "$FAKE/.dotfiles/$f"
   done < <({ git diff --cached --name-only; git ls-files --modified --others --exclude-standard; } | sort -u)
-  while IFS= read -r f; do
-    rm -f "$FAKE/.dotfiles/$f"
-  done < <({ git diff --cached --name-only --diff-filter=D; git diff --name-only --diff-filter=D; } | sort -u)
   note "working tree is dirty -- uncommitted edits overlaid onto the fixture"
 fi
 
@@ -97,7 +109,9 @@ realpath_of() {
     target=$(readlink "$p")
     case "$target" in
       /*) p="$target" ;;
-      *)  p="$(dirname "$p")/$target" ;;
+      # Relative targets resolve from the link's physical directory, as the
+      # kernel does, which matters when a link sits inside a folded directory.
+      *)  p="$(cd "$(dirname "$p")" && pwd -P)/$target" ;;
     esac
   done
   if [ -d "$p" ]; then
