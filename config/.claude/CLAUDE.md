@@ -60,6 +60,15 @@ Loaded from ~/.config/.claude/CLAUDE.md. Fill in as needed.
   - Scratch work — intermediate results, throwaway scripts, logs, anything not
     asked for as a deliverable — goes in the session scratchpad directory. Not
     `~`, and not `/tmp` either.
+  - Notes a later session or subagent will read (handoffs, ledgers, lane
+    records, briefs) go in `$XDG_STATE_HOME/agents/<project>/<lane>/`
+    (`~/.local/state/agents/…`). `<project>` is the repo's directory name,
+    `<lane>` names the task. Not the scratchpad (tmpfs: a reboot wipes it),
+    not `~/temp`, not `~/.local/share`, not the working tree. Two
+    exceptions: skills that keep their own files in the repo, such as
+    superpowers' git-ignored `.superpowers/`, keep doing so; Windows VM
+    handoffs go in `~/Downloads/handoffs/`.
+  - Large outputs (builds, ROMs, media copies) go in `~/temp/<task>/`.
   - Files that are part of the work go inside the project directory.
   - Durable state for a tool goes in the XDG dirs: `$XDG_CONFIG_HOME`
     (`~/.config`), `$XDG_DATA_HOME` (`~/.local/share`), `$XDG_STATE_HOME`
@@ -72,3 +81,27 @@ Loaded from ~/.config/.claude/CLAUDE.md. Fill in as needed.
 
 - The same restraint applies inside a repo: no scratch files, plans, or status
   reports left in the working tree unless they were asked for.
+
+## Pull requests
+
+- Every PR gets a full branch review before it is opened: a code review over the
+  whole `<base>..HEAD` diff — every commit on the branch, not just the latest
+  change. No PR is small enough to skip it.
+
+- Tell me in the chat, before the PR is opened, that the full branch review ran
+  and what it found. If it has not run, say that instead of opening the PR.
+
+- Which review depends on where the PR is going:
+  - An upstream PR to someone else's project goes through the `prep-pr` skill,
+    and that skill's review of the finished branch is the full branch review.
+    The skill asks up front whether to run it; under this rule the answer is
+    always yes, so don't ask.
+  - A personal project doesn't use `prep-pr`. Run a normal full branch review
+    there: `/code-review`, or a review subagent given the whole branch diff.
+
+- On forge.daveynet.xyz, keep a PR title short enough that the title plus
+  ` (#N)` fits in 72 columns (65 characters up to #999). Write descriptions as
+  ordinary Markdown, one line per paragraph.
+
+- Merge with `forge-merge`: show me `forge-merge --dry-run <N>`, then run
+  `forge-merge --yes <N>`. Never use the plain merge button.
