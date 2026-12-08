@@ -30,13 +30,13 @@ cd_repo_root
 codex_allow=" AGENTS.md skills themes hooks.json hooks herdr-agent-state.sh "
 codex_hooks_allow=" destructive-guard.py destructive-guard.sh tmux-status.sh tmux-session.py "
 codex_themes_allow=" tokyonight-moon.tmTheme "
-codex_skills_allow=" prep-pr "
+codex_skills_allow=" i-have-adhd prep-pr "
 openclaw_allow=" skills.json5 skills tmux-status "
-opencode_allow=" opencode.json opencode.jsonc agents commands skills plugins themes herdr-tui-session.js "
+opencode_allow=" AGENTS.md opencode.json opencode.jsonc agents commands skills plugins themes herdr-tui-session.js "
 opencode_plugins_allow=" tmux-status herdr-session "
 herdr_allow=" config.toml agent-detection "
 claude_allow=" CLAUDE.md settings.json keybindings.json agents commands hooks output-styles skills themes "
-gemini_allow=" settings.json projects.json trustedFolders.json antigravity-cli "
+gemini_allow=" AGENTS.md settings.json projects.json trustedFolders.json antigravity-cli "
 antigravity_allow=" settings.json mcp skills rules hooks plugins sidecars "
 
 check_allowlist() { # check_allowlist <prefix/> <allowlist>

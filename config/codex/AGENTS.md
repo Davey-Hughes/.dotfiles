@@ -29,14 +29,29 @@
   unless explicitly requested or required by an existing tool configuration.
 - Put deliverables in the project. Keep scratch scripts, logs, plans, and status
   reports out of the working tree unless requested.
+- Let skills that manage their own working files in the project, such as
+  Superpowers' git-ignored `.superpowers/`, use their documented locations.
 - Use a provided session scratch directory for temporary work, otherwise a
-  unique directory under `${TMPDIR:-/tmp}`. Do not use the home directory.
-- Put notes a later session will read (handoffs, ledgers, task records,
-  briefs) in `${XDG_STATE_HOME:-$HOME/.local/state}/agents/<project>/<task>/`,
-  where `<project>` is the repository's directory name. Do not put them in
-  the scratch directory (`/tmp` is tmpfs and a reboot wipes it), `~/temp`,
-  `~/.local/share`, or the working tree. Large outputs such as builds and
-  media copies go in `~/temp/<task>/`.
+  unique directory under `${TMPDIR:-/tmp}`.
+- Put handoffs, ledgers, and retained evidence in
+  `${XDG_STATE_HOME:-$HOME/.local/state}/agents/<project>/<task>/`, where
+  `<project>` is the repository's directory name. Use `scratch/` inside that
+  directory for disk-backed temporary builds, traces, and media copies. Reuse
+  the task directory when resuming; put retries and parallel runs in separate
+  subdirectories of `scratch/`. Keep handoffs and retained evidence outside
+  `scratch/`. Do not use `~/temp` for new agent storage.
+- When a task first needs persistent storage, record the responsible session
+  or maintainer as its owner in the handoff, along with the PR, release, or
+  decision that closes the task and any special retention needs. Follow
+  project-specific retention instructions.
+- At merge, ship, or abandonment, the owner verifies the closeout milestone,
+  saves the evidence worth keeping, and removes disposable paths within an
+  approved scope. Leave a path in place if it is in active use, contains a
+  linked worktree, or holds unpreserved unique inputs.
+  If the exact paths were not already approved, ask before deleting them.
+  The scope can include the whole task directory when nothing needs to be
+  kept. Record what was retained or left pending, why, and who owns the next
+  action.
 - Put durable tool configuration, data, state, and caches in the corresponding
   XDG directories. Prefer a tool's redirect flag or environment variable when
   it would otherwise create new home entries. If it cannot be redirected,
@@ -44,6 +59,9 @@
 
 ## Pull requests
 
+- Review the full branch diff before opening any PR. Compare the base with
+  `HEAD`, including every commit on the branch. Tell me what the review found
+  before opening the PR. If the review has not run, say so and hold the PR.
 - On forge.daveynet.xyz, keep a PR title short enough that the title plus
   ` (#N)` fits in 72 columns (65 characters up to #999). Write descriptions as
   ordinary Markdown, one line per paragraph.

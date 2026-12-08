@@ -66,6 +66,7 @@ config/codex/hooks/*
 !config/codex/hooks/tmux-session.py
 !config/codex/skills/
 config/codex/skills/*
+!config/codex/skills/i-have-adhd
 !config/codex/skills/prep-pr/
 !config/codex/themes/
 config/codex/themes/*
@@ -84,6 +85,7 @@ config/openclaw/*
 # cli.json defaults are templates/opencode/cli.json). Only hand-written
 # settings and plugins are tracked.
 config/opencode/*
+!config/opencode/AGENTS.md
 !config/opencode/opencode.json
 !config/opencode/opencode.jsonc
 !config/opencode/agents/
@@ -113,6 +115,7 @@ os/arch/config/systemd/user/openclaw-*
 
 # Antigravity/Gemini: track ONLY hand-picked user-wide config.
 config/.gemini/*
+!config/.gemini/AGENTS.md
 !config/.gemini/settings.json
 !config/.gemini/projects.json
 !config/.gemini/trustedFolders.json

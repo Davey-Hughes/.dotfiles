@@ -156,6 +156,12 @@ resolves_into_repo "$FAKE/.config/codex/hooks/tmux-status.sh" "config/codex/hook
 resolves_into_repo "$FAKE/.config/codex/hooks/tmux-session.py" "config/codex/hooks/tmux-session.py"
 resolves_into_repo "$FAKE/.config/codex/themes/tokyonight-moon.tmTheme" "config/codex/themes/tokyonight-moon.tmTheme"
 resolves_into_repo "$FAKE/.config/codex/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
+resolves_into_repo "$FAKE/.config/codex/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
+resolves_into_repo "$FAKE/.config/opencode/AGENTS.md" "config/codex/AGENTS.md"
+resolves_into_repo "$FAKE/.config/opencode/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
+resolves_into_repo "$FAKE/.config/.gemini/AGENTS.md" "config/.gemini/AGENTS.md"
+resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
+resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
 if [ "$(cat "$FAKE/.config/codex/config.pre-xdg.toml")" = '# machine-local Codex state' ] &&
    [ "$(cat "$FAKE/.config/codex/skills/existing/SKILL.md")" = '# downloaded skill' ]; then
   ok "Codex machine settings and existing skills preserved"
