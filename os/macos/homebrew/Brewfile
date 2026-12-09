@@ -1,91 +1,346 @@
-tap "homebrew/bundle"
-tap "homebrew/cask-fonts"
-tap "homebrew/services"
-tap "hyde46/hoard"
-tap "keith/formulae"
-tap "koekeishiya/formulae"
-tap "tako8ki/tap"
-brew "autoconf"
-brew "automake"
-brew "autopep8"
-brew "bandwhich"
-brew "bash"
-brew "bat"
-brew "nlohmann-json"
-brew "bear"
-brew "bottom"
-brew "gcc"
-brew "btop"
-brew "python@3.11"
-brew "ccls", args: ["HEAD"]
-brew "coreutils"
-brew "direnv"
-brew "dust"
-brew "eigen"
-brew "exa"
-brew "exiftool"
-brew "fd"
-brew "fish"
-brew "flock"
-brew "fzf"
-brew "geographiclib"
-brew "git"
-brew "gnu-apl"
-brew "go"
-brew "gobject-introspection"
-brew "gperftools"
-brew "gping"
-brew "pango"
-brew "libtool"
-brew "graphviz"
-brew "grex"
-brew "htop"
-brew "libheif"
-brew "imagemagick"
-brew "jless"
-brew "node"
-brew "jupyterlab"
+tap "asmvik/formulae", "https://github.com/asmvik/homebrew-formulae.git", trusted: true
+tap "fcjr/fcjr"
+tap "oven-sh/bun", trusted: true
+tap "steipete/tap", trusted: { formulae: ["clawdex"] }
+# Next-gen compiler infrastructure
 brew "llvm"
+# Clean C library for processing UTF-8 Unicode data
+brew "utf8proc", args: ["HEAD"]
+# Improved shell history for zsh, bash, fish and nushell
+brew "atuin"
+# Automatic configure script builder
+brew "autoconf"
+# Tool for generating GNU Standards-compliant Makefiles
+brew "automake"
+# Interpreted, interactive, object-oriented programming language
+brew "python@3.13"
+# Automatically formats Python code to conform to the PEP 8 style guide
+brew "autopep8"
+# Atmel AVR MCU programmer
+brew "avrdude"
+# Open-source, cross-platform JavaScript runtime environment
+brew "node"
+# AWS Cloud Development Kit - framework for defining AWS infra as code
+brew "aws-cdk"
+# Background rust code check
+brew "bacon"
+# Terminal bandwidth utilization tool
+brew "bandwhich"
+# Bourne-Again SHell, a UNIX command interpreter
+brew "bash"
+# Clone of cat(1) with syntax highlighting and Git integration
+brew "bat"
+# Generate compilation database for clang tooling
+brew "bear"
+# Yet another cross-platform graphical process/system monitor
+brew "bottom"
+# Resource monitor. C++ version and continuation of bashtop and bpytop
+brew "btop"
+# Next-generation test runner for Rust
+brew "cargo-nextest"
+# C/C++/ObjC language server
+brew "ccls", args: ["HEAD"]
+# C++ template library for linear algebra
+brew "eigen"
+# Formatting tools for C, C++, Obj-C, Java, JavaScript, TypeScript
+brew "clang-format"
+# Statistics utility to count lines of code
+brew "cloc"
+# Cloudflare Tunnel client (formerly Argo Tunnel)
+brew "cloudflared"
+# Cross-platform make
+brew "cmake"
+# GNU File, Shell, and Text utilities
+brew "coreutils"
+# Easy Rust and C/C++ Integration
+brew "corrosion"
+# Load/unload environment variables based on $PWD
+brew "direnv"
+# Pack, ship and run any application as a lightweight container
+brew "docker"
+# Docker CLI plugin for extended build capabilities with BuildKit
+brew "docker-buildx"
+# More intuitive version of du in rust
+brew "dust"
+# Provides a network communication layer on top of UDP
+brew "enet"
+# AST-based pattern checker for JavaScript
+brew "eslint"
+# Perl lib for reading and writing EXIF metadata
+brew "exiftool"
+# Extra modules and scripts for CMake
+brew "extra-cmake-modules"
+# Modern, maintained replacement for ls
+brew "eza"
+# ISO AAC audio decoder
+brew "faad2"
+# Simple, fast and user-friendly alternative to find
+brew "fd"
+# Play, record, convert, and stream select audio and video codecs
+brew "ffmpeg"
+# User-friendly command-line shell for UNIX-like operating systems
+brew "fish"
+# LSP implementation for the fish shell language
+brew "fish-lsp"
+# Lock file during command
+brew "flock"
+# Fast and simple Node.js version manager
+brew "fnm"
+# Command-line fuzzy finder written in Go
+brew "fzf"
+# GNU compiler collection
+brew "gcc"
+# Package compiler and linker metadata toolkit
+brew "pkgconf"
+# ISO/IEC 23008-12:2017 HEIF file format decoder and encoder
+brew "libheif"
+# Generic library support script
+brew "libtool"
+# Geospatial Data Abstraction Library
+brew "gdal"
+# C++ geography library
+brew "geographiclib"
+# GitHub command-line tool
+brew "gh"
+# Distributed revision control system
+brew "git"
+# Quickly rewrite git repository history
+brew "git-filter-repo"
+# Audit git repos for secrets (run by .githooks/pre-commit)
+brew "gitleaks"
+# Framework for layout and rendering of i18n text
+brew "pango"
+# GNU implementation of the programming language APL
+brew "gnu-apl"
+# Open source programming language to build simple/reliable/efficient software
+brew "go"
+# Generate introspection data for GObject libraries
+brew "gobject-introspection"
+# Multi-threaded malloc() and performance analysis tools
+brew "gperftools"
+# Ping, but with a graph
+brew "gping"
+# Graph visualization software from AT&T and Bell Labs
+brew "graphviz"
+# Command-line tool for generating regular expressions
+brew "grex"
+# Agent multiplexer that lives in your terminal
+brew "herdr"
+# Improved top (interactive process viewer)
+brew "htop"
+# Command-line benchmarking tool
+brew "hyperfine"
+# Tools and libraries to manipulate images in select formats
+brew "imagemagick"
+# Command-line pager for JSON data
+brew "jless"
+# Interactive environments for writing and running code
+brew "jupyterlab"
+# Handy way to save and run project-specific commands
+brew "just"
+# Simple terminal UI for git commands
+brew "lazygit"
+# Vulkan ICD Loader
+brew "vulkan-loader"
+# General purpose TCP-IP emulator
+brew "libslirp"
+# Powerful, lightweight programming language
 brew "lua"
+# Tool for linting and static analysis of Lua code
+brew "luacheck"
+# Monkey's Audio lossless codec
+brew "mac"
+# Utility for directing compilation
 brew "make"
-brew "mold"
+# Simple tool to make locally trusted development certificates
+brew "mkcert"
+# Cross-platform application and UI framework
+brew "qtbase"
+# Matroska media files manipulation tools
+brew "mkvtoolnix"
+# Implementation of the Vulkan graphics and compute API on top of Metal
+brew "molten-vk"
+# Media player based on MPlayer and mplayer2
+brew "mpv", link: false
+# NCurses Disk Usage
 brew "ncdu"
-brew "neofetch"
-brew "neovim"
-brew "pipe-rename"
-brew "poetry"
-brew "postgresql@14"
-brew "prettier"
-brew "pv"
-brew "python@3.10"
-brew "python@3.9"
-brew "rapidjson"
-brew "rclone"
-brew "redis"
+# Incremental parsing library
+brew "tree-sitter"
+# Ambitious Vim-fork focused on extensibility and agility
+brew "neovim", args: ["HEAD"]
+# No Nonsense Neovim Client in Rust
+brew "neovide"
+# Small build system for use with gyp or CMake
+brew "ninja"
+# JSON for modern C++
+brew "nlohmann-json"
+# Port scanning utility for large networks
+brew "nmap"
+# Search tool like grep and The Silver Searcher
 brew "ripgrep"
+# AI coding agent, built for the terminal
+brew "opencode"
+# Open-source vector similarity search for Postgres
+brew "pgvector"
+# Rename your files using your favorite text editor
+brew "pipe-rename"
+# Fast, disk space efficient package manager
+brew "pnpm"
+# Object-relational database system
+brew "postgresql@17", link: true
+# Code formatter for JavaScript, CSS, JSON, GraphQL, Markdown, YAML
+brew "prettier"
+# Prettier daemon
+brew "prettierd"
+# Monitor data's progress through a pipe
+brew "pv"
+# Interpreted, interactive, object-oriented programming language
+brew "python@3.10"
+# Interpreted, interactive, object-oriented programming language
+brew "python@3.11"
+# Classes for displaying the contents of SVG files
+brew "qtsvg"
+# QML, Qt Quick and several related modules
+brew "qtdeclarative"
+# Provides APIs for playing back and recording audiovisual content
+brew "qtmultimedia"
+# Database management TUI for PostgreSQL/MySQL/SQLite
+brew "rainfrog"
+# JSON parser/generator for C++ with SAX and DOM style APIs
+brew "rapidjson"
+# Rsync for cloud storage
+brew "rclone"
+# Persistent key-value database, with built-in net interface
+brew "redis"
+# Extremely fast tool to remove dupes and other lint from your filesystem
 brew "rmlint"
+# Tools for Multiple Arcade Machine Emulator
+brew "rom-tools"
+# Utility that provides fast incremental file transfer
 brew "rsync"
+# Powerful, clean, object-oriented scripting language
 brew "ruby"
-brew "rust-analyzer"
-brew "rustup-init"
+# Extremely fast Python linter, written in Rust
+brew "ruff"
+# Rust toolchain installer
+brew "rustup"
+# Computational geometry and spatial indexing on the sphere
+brew "s2geometry"
+# 7-Zip is a file archiver with a high compression ratio
+brew "sevenzip"
+# Static analysis and lint tool, for (ba)sh scripts (run by tests/test-syntax.sh)
+brew "shellcheck"
+# Performing reflection and disassembling SPIR-V
+brew "spirv-cross"
+# Cross-shell prompt for astronauts
 brew "starship"
+# Organize software neatly under a single directory tree (e.g. /usr/local)
+brew "stow"
+# Opinionated Lua code formatter
 brew "stylua"
-brew "the_silver_searcher"
+# Command-line tool to interact with Gitea servers
+brew "tea"
+# General purpose fuzzy finder TUI
+brew "television"
+# Terminal multiplexer
 brew "tmux"
+# Display directories as trees (with optional color/HTML output)
 brew "tree"
-brew "universal-ctags"
-brew "vim", args: ["HEAD"]
+# Parser generator tool
+brew "tree-sitter-cli"
+# Language for application scale JavaScript development
+brew "typescript"
+# Extremely fast Python package installer and resolver, written in Rust
+brew "uv"
+# Vi 'workalike' with many additional features
+brew "vim"
+# Vim script Language Lint
+brew "vint"
+# Vulkan layers that enable developers to verify correct use of the Vulkan API
+brew "vulkan-validationlayers"
+# Your favorite rust -> wasm workflow tool!
 brew "wasm-pack"
+# Internet file retriever
 brew "wget"
+# JavaScript package manager
 brew "yarn"
+# Blazing fast terminal file manager written in Rust, based on async I/O
+brew "yazi"
+# Programming language designed for robustness, optimality, and clarity
+brew "zig", link: false
+# Programming language designed for robustness, optimality, and clarity
+brew "zig@0.16", link: true
+# Shell extension to navigate your filesystem faster
 brew "zoxide"
+# UNIX shell (command interpreter)
 brew "zsh"
-brew "hyde46/hoard/hoard"
-brew "koekeishiya/formulae/yabai"
-brew "tako8ki/tap/gobang"
+# Simple hotkey-daemon for macOS.
+brew "asmvik/formulae/skhd"
+# A tiling window manager for macOS based on binary space partitioning.
+brew "asmvik/formulae/yabai"
+# Incredibly fast JavaScript runtime, bundler, transpiler and package manager - all in one.
+brew "oven-sh/bun/bun"
+# Send and read iMessage / SMS from the terminal
+brew "steipete/tap/imsg", trusted: true
+# Android SDK component
+cask "android-platform-tools"
+# Application uninstaller
 cask "appcleaner"
+# Display management tool
+cask "betterdisplay"
+# Terminal-based AI coding assistant
+cask "claude-code@latest"
+# OpenAI's coding agent that runs in your terminal
+cask "codex"
+# Disk space visualiser
 cask "daisydisk"
-cask "font-hack-nerd-font"
+# Voice and text chat software
+cask "discord"
+# App to build and share containerised applications and microservices
+cask "docker-desktop"
+# Web browser
+cask "firefox@developer-edition"
+# Open source audio file encoder
+cask "flacon"
+# Terminal emulator that uses platform-native UI and GPU acceleration
+cask "ghostty"
+# Client for the Google Drive storage service
+cask "google-drive"
+# Keyboard customiser
+cask "karabiner-elements"
+# GPU-based terminal emulator
 cask "kitty"
+# Project management software
+cask "lark"
+# Multiplayer online battle arena game
+cask "league-of-legends"
+# Adaptive brightness for external displays
+cask "lunar"
+# Reverse proxy, secure introspectable tunnels to localhost
+cask "ngrok"
+# Knowledge base that works on top of a local folder of plain text Markdown files
+cask "obsidian"
+# Home media player
+cask "plex"
+# Music player focusing on visuals
+cask "plexamp"
+# VPN client focusing on security
+cask "protonvpn"
+# Tool to reverse the direction of scrolling
+cask "scroll-reverser"
+# Video game digital distribution service
+cask "steam"
+# Real time file synchronisation software
+cask "syncthing-app"
+# Mesh VPN based on WireGuard
+cask "tailscale-app"
+# Unpacks archive files
+cask "the-unarchiver"
+# Install Ventoy on a USB drive
+cask "fcjr/fcjr/ventoy2disk", trusted: true
+# Open-source code editor
 cask "visual-studio-code"
-cask "zoom"
+# Native desktop client for WhatsApp
+cask "whatsapp"
+# Open-source version of the X.Org X Window System
+cask "xquartz"
