@@ -364,7 +364,7 @@ install_packages() {
     BREWFILE="$DOTFDIR/os/$KERNEL/homebrew/Brewfile"
     if [ -f "$BREWFILE" ]; then
       echo "Installing homebrew packages..."
-      brew bundle --no-lock --file "$BREWFILE"
+      brew bundle --file "$BREWFILE"
     fi
   fi
 }
