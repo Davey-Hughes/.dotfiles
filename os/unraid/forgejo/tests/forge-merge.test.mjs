@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
@@ -85,36 +85,52 @@ test('a target that is neither a number nor a PR URL is refused', () => {
   );
 });
 
-const teaConfig = `logins:
-    - name: other
-      url: https://example.org
-      token: other-token
-      user: someone
-    - name: daveynet
-      url: https://forge.daveynet.xyz
-      token: tea-token
-      default: false
-      user: davey
-preferences:
-    editor: false
-`;
+// A stand-in for gt on PATH. Like `gt auth token` for an instance it is logged in to, it prints
+// the token, newline and all, but only for forge.daveynet.xyz asked for the way forge-merge asks.
+const gtDir = mkdtempSync(join(tmpdir(), 'forge-merge-gt-'));
+writeFileSync(
+  join(gtDir, 'gt'),
+  '#!/bin/sh\n' +
+    '[ "$*" = "auth token --host https://forge.daveynet.xyz --no-input" ] || exit 1\n' +
+    'echo gt-token\n',
+);
+chmodSync(join(gtDir, 'gt'), 0o755);
+const noGtDir = mkdtempSync(join(tmpdir(), 'forge-merge-nogt-'));
 
-test('FORGEJO_TOKEN wins over the tea config', () => {
-  assert.strictEqual(
-    readToken({ FORGEJO_TOKEN: 't1' }, teaConfig, 'forge.daveynet.xyz'),
-    't1',
-  );
+test('FORGEJO_TOKEN wins over gt', () => {
+  assert.strictEqual(readToken({ FORGEJO_TOKEN: 't1', PATH: gtDir }, 'forge.daveynet.xyz'), 't1');
 });
 
-test('the tea login whose url matches the host supplies the token', () => {
-  assert.strictEqual(readToken({}, teaConfig, 'forge.daveynet.xyz'), 'tea-token');
-  assert.strictEqual(readToken({ FORGEJO_TOKEN: '' }, teaConfig, 'example.org'), 'other-token');
+test('gt supplies the token for the host', () => {
+  assert.strictEqual(readToken({ PATH: gtDir }, 'forge.daveynet.xyz'), 'gt-token');
+  assert.strictEqual(readToken({ FORGEJO_TOKEN: '', PATH: gtDir }, 'forge.daveynet.xyz'), 'gt-token');
 });
 
-test('no token when nothing matches', () => {
-  assert.strictEqual(readToken({}, teaConfig, 'git.example.com'), null);
-  assert.strictEqual(readToken({}, null, 'forge.daveynet.xyz'), null);
-  assert.strictEqual(readToken({}, '', 'forge.daveynet.xyz'), null);
+test('no token when gt has none for the host', () => {
+  assert.strictEqual(readToken({ PATH: gtDir }, 'git.example.com'), null);
+});
+
+test('no token when gt is not installed', () => {
+  assert.strictEqual(readToken({ PATH: noGtDir }, 'forge.daveynet.xyz'), null);
+});
+
+test('without a token, forge-merge says how to get one and asks the forge nothing', async () => {
+  const fetchStub = mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 401 }));
+  const error = mock.method(console, 'error', () => {});
+  try {
+    const code = await main(['--dry-run', 'https://forge.daveynet.xyz/davey/redextape/pulls/9'], {
+      PATH: noGtDir,
+    });
+    assert.strictEqual(code, 1);
+    assert.strictEqual(
+      error.mock.calls.map((c) => c.arguments.join(' ')).join('\n'),
+      'no token for forge.daveynet.xyz: set FORGEJO_TOKEN or run gt auth login',
+    );
+    assert.strictEqual(fetchStub.mock.callCount(), 0);
+  } finally {
+    fetchStub.mock.restore();
+    error.mock.restore();
+  }
 });
 
 test('sameWrapper compares bytes', () => {

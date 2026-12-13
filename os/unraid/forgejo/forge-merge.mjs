@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { openSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { ReadStream, WriteStream } from 'node:tty';
 import { fileURLToPath } from 'node:url';
@@ -60,31 +58,20 @@ export function parseTarget(arg, originUrl) {
   return { host: m[1], owner: m[2], repo: m[3], number: Number(m[4]) };
 }
 
-const unquote = (v) => v.trim().replace(/^(["'])(.*)\1$/, '$2');
-
-export function readToken(env, teaConfigText, host) {
+// gt keeps its tokens in the system keyring, so ask it rather than read a file. env is passed
+// whole: its PATH finds gt, and gt needs HOME and the rest to find its config and the keyring.
+export function readToken(env, host) {
   if (env.FORGEJO_TOKEN) return env.FORGEJO_TOKEN;
-  if (!teaConfigText) return null;
-  let login = null;
-  const logins = [];
-  for (const line of teaConfigText.split(/\r?\n/)) {
-    if (/^\S/.test(line)) login = null;
-    if (/^\s+-\s/.test(line)) {
-      login = {};
-      logins.push(login);
-    }
-    const m = /^\s+(?:-\s+)?(url|token):\s*(.*)$/.exec(line);
-    if (m && login) login[m[1]] = unquote(m[2]);
+  try {
+    const token = execFileSync('gt', ['auth', 'token', '--host', `https://${host}`, '--no-input'], {
+      encoding: 'utf8',
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return token || null;
+  } catch {
+    return null;
   }
-  for (const l of logins) {
-    if (!l.token || !l.url) continue;
-    try {
-      if (new URL(l.url).host === host) return l.token;
-    } catch {
-      // a malformed url never matches
-    }
-  }
-  return null;
 }
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest();
@@ -113,14 +100,6 @@ function originUrl() {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-  } catch {
-    return null;
-  }
-}
-
-function teaConfig() {
-  try {
-    return readFileSync(join(homedir(), '.config', 'tea', 'config.yml'), 'utf8');
   } catch {
     return null;
   }
@@ -165,12 +144,8 @@ async function run(argv, env) {
   const target = parseTarget(opts.target, /^\d+$/.test(opts.target) ? originUrl() : null);
   const { host, owner, repo, number } = target;
 
-  const token = readToken(env, teaConfig(), host);
-  if (!token) {
-    throw new UserError(
-      `no token for ${host}: set FORGEJO_TOKEN or log in with tea (~/.config/tea/config.yml)`,
-    );
-  }
+  const token = readToken(env, host);
+  if (!token) throw new UserError(`no token for ${host}: set FORGEJO_TOKEN or run gt auth login`);
 
   const api = async (path, init = {}) =>
     fetch(`https://${host}/api/v1/repos/${owner}/${repo}${path}`, {
