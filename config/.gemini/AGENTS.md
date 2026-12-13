@@ -1,1 +1,1 @@
-@[Shared agent instructions](../codex/AGENTS.md)
+../agents/AGENTS.md

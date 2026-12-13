@@ -38,11 +38,24 @@ To add a new config app down the road, you no longer need to update the install 
 
 **One exception.** Stow collapses a directory into a single symlink when the target does not exist — convenient, since files added later then appear without re-stowing. If the app writes back into its own config directory (state, caches, credentials, downloaded plugins), those writes land inside this repo. Add such a directory to `UNFOLD_HOME` or `UNFOLD_CONFIG` at the top of `install.sh`, and to the matching list in `tests/test-install.sh`. Directories only these dotfiles own are better left folded.
 
+## Agent instructions
+
+`config/agents/AGENTS.md` holds the personal instructions every coding agent reads: communication, attribution, shell, file placement, and pull requests. Each harness reaches it through a committed relative symlink:
+
+| Harness | Link |
+|---|---|
+| Claude Code | `config/.claude/CLAUDE.md` |
+| Codex | `config/codex/AGENTS.md` |
+| OpenCode | `config/opencode/AGENTS.md` |
+| Antigravity | `config/.gemini/AGENTS.md` |
+
+Edit `config/agents/AGENTS.md` itself, not a link. Claude Code's Edit and Write tools refuse to write through a symlink, and a tool that saves by renaming over the link would turn it back into a separate copy. Instructions for one harness only belong in that harness's own config, as `config/opencode/subagents.md` does for OpenCode.
+
 ## Codex
 
-`config/codex/AGENTS.md` carries personal communication, attribution, shell, and
-file-placement preferences. `config/codex/skills/prep-pr/SKILL.md` provides local
-branch cleanup; invoke it with `$prep-pr`.
+`config/codex/AGENTS.md` links to the shared agent instructions above.
+`config/codex/skills/prep-pr/SKILL.md` provides local branch cleanup; invoke it
+with `$prep-pr`.
 
 Stow links these into `$XDG_CONFIG_HOME/codex` (normally `~/.config/codex`).
 The shell and systemd environment set `CODEX_HOME` to that directory. Codex uses

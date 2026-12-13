@@ -148,7 +148,8 @@ if [ -f "$codex_config" ] && [ ! -L "$codex_config" ] &&
 else
   fail "Codex config was not copied from portable defaults into a real file"
 fi
-resolves_into_repo "$FAKE/.config/codex/AGENTS.md" "config/codex/AGENTS.md"
+resolves_into_repo "$FAKE/.config/codex/AGENTS.md" "config/agents/AGENTS.md"
+resolves_into_repo "$FAKE/.config/.claude/CLAUDE.md" "config/agents/AGENTS.md"
 resolves_into_repo "$FAKE/.config/codex/hooks.json" "config/codex/hooks.json"
 resolves_into_repo "$FAKE/.config/codex/hooks/destructive-guard.py" "config/codex/hooks/destructive-guard.py"
 resolves_into_repo "$FAKE/.config/codex/hooks/destructive-guard.sh" "config/codex/hooks/destructive-guard.sh"
@@ -157,9 +158,9 @@ resolves_into_repo "$FAKE/.config/codex/hooks/tmux-session.py" "config/codex/hoo
 resolves_into_repo "$FAKE/.config/codex/themes/tokyonight-moon.tmTheme" "config/codex/themes/tokyonight-moon.tmTheme"
 resolves_into_repo "$FAKE/.config/codex/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
 resolves_into_repo "$FAKE/.config/codex/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
-resolves_into_repo "$FAKE/.config/opencode/AGENTS.md" "config/codex/AGENTS.md"
+resolves_into_repo "$FAKE/.config/opencode/AGENTS.md" "config/agents/AGENTS.md"
 resolves_into_repo "$FAKE/.config/opencode/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
-resolves_into_repo "$FAKE/.config/.gemini/AGENTS.md" "config/.gemini/AGENTS.md"
+resolves_into_repo "$FAKE/.config/.gemini/AGENTS.md" "config/agents/AGENTS.md"
 resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
 resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
 if [ "$(uname)" = Darwin ]; then
