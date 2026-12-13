@@ -1,7 +1,16 @@
 {
-  "$schema": "https://opencode.ai/config.json",
-  // Superpowers skills (github.com/obra/superpowers), the same set Claude Code
-  // gets from its plugin marketplace. OpenCode installs and updates the
-  // package itself.
-  "plugins": ["superpowers@git+https://github.com/obra/superpowers.git"],
+	"$schema": "https://opencode.ai/config.json",
+	// Superpowers skills (github.com/obra/superpowers), the same set Claude Code
+	// gets from its plugin marketplace. OpenCode installs and updates the
+	// package itself.
+	"plugins": ["superpowers@git+https://github.com/obra/superpowers.git"],
+	"instructions": ["~/.dotfiles/config/opencode/subagents.md"],
+	"agents": {
+		"general": {
+			"model": "openai/gpt-6.2-sol"
+		},
+		"explore": {
+			"model": "openai/gpt-6.2-sol"
+		}
+	}
 }

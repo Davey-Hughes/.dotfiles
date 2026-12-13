@@ -88,6 +88,7 @@ config/opencode/*
 !config/opencode/AGENTS.md
 !config/opencode/opencode.json
 !config/opencode/opencode.jsonc
+!config/opencode/subagents.md
 !config/opencode/agents/
 !config/opencode/commands/
 !config/opencode/skills/
