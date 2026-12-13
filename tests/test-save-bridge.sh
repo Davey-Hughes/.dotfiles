@@ -186,7 +186,7 @@ out=$(timeout 5 bash -c "$(declare -f save_bytes); SAVE_BYTES=64; save_bytes 'so
 rc=$?
 [ "$rc" -eq 1 ] && ok "an over-long tag errors instead of hanging" \
                 || { fail "an over-long tag errors instead of hanging -- got $rc"; note "$out"; }
-printf '%s' "$out" | grep -q 'longer than the requested' \
+grep -q 'longer than the requested' <<<"$out" \
   && ok "the over-long-tag error names the problem" \
   || { fail "the over-long-tag error names the problem"; note "$out"; }
 
@@ -210,12 +210,12 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(QUIET=3600 run_bridge --apply); rc=$?
 [ "$rc" -eq 0 ] && ok "a file inside the quiet window is not a failed run" \
                 || fail "a file inside the quiet window is not a failed run -- got $rc"
-printf '%s' "$out" | grep -q '^  BUSY .*Game (manic modified <3600s ago' \
+grep -q '^  BUSY .*Game (manic modified <3600s ago' <<<"$out" \
   && ok "the busy participant and the window are both named" \
   || { fail "the busy participant and the window are both named"; note "$out"; }
 assert_absent "$TREE/$R/Game.srm" "nothing is copied out of a file that may still be being written"
 assert_absent "$TREE/$STATE"      "no record is written for a file that was never read"
-printf '%s' "$out" | grep -q 'unchanged/skipped: 1' \
+grep -q 'unchanged/skipped: 1' <<<"$out" \
   && ok "the summary counts the busy file as skipped" \
   || { fail "the summary counts the busy file as skipped"; note "$out"; }
 
@@ -236,7 +236,7 @@ new_tree
 mkfile "$TREE/$M/Game.sav" "manic-v1"
 run_bridge --apply >/dev/null
 out=$(run_bridge --apply)
-if printf '%s' "$out" | grep -q '^  COPIED'; then
+if grep -q '^  COPIED' <<<"$out"; then
   fail "idempotent second run"; note "$(printf '%s' "$out" | grep '^  COPIED')"
 else
   ok "idempotent second run"
@@ -260,7 +260,7 @@ run_bridge --apply >/dev/null; rc=$?
 [ "$rc" -eq 2 ] && ok "exit status 2" || fail "exit status 2 -- got $rc"
 assert_file "$TREE/$M/Game.sav" "manic-v2" "manic left untouched"
 assert_file "$TREE/$R/Game.srm" "retro-v2" "retroarch left untouched"
-if find "$TREE/.save-bridge/conflicts" -name 'manic.sav' 2>/dev/null | grep -q .; then
+if grep -q . < <(find "$TREE/.save-bridge/conflicts" -name 'manic.sav' 2>/dev/null); then
   ok "both copies stashed"
 else
   fail "both copies stashed"
@@ -307,7 +307,7 @@ out=$(run_bridge --apply); rc=$?
 assert_file "$TREE/$M/Game.sav"  "shared-v1"      "manic not overwritten by the newcomer"
 assert_file "$TREE/$R/Game.srm"  "shared-v1"      "retroarch not overwritten by the newcomer"
 assert_file "$TREE/$MG/Game.sav" "mister-ancient" "the stale copy stayed where it was"
-if printf '%s' "$out" | grep -q '^  COPIED'; then
+if grep -q '^  COPIED' <<<"$out"; then
   fail "nothing copied at all"; note "$(printf '%s' "$out" | grep '^  COPIED')"
 else
   ok "nothing copied at all"
@@ -330,7 +330,7 @@ out=$(run_bridge --apply); rc=$?
                 || fail "unrecorded participant does not win -- got $rc"
 assert_file "$TREE/$M/Game.sav" "v1" "manic survives an unrecorded newcomer"
 assert_file "$TREE/$R/Game.srm" "v1" "retroarch survives an unrecorded newcomer"
-printf '%s' "$out" | grep -q 'no record exists for mister' \
+grep -q 'no record exists for mister' <<<"$out" \
   && ok "the message names the participant with no record" \
   || { fail "the message names the participant with no record"; note "$out"; }
 
@@ -377,14 +377,14 @@ out=$(run_bridge --apply --seed=mister); rc=$?
 assert_file "$TREE/$M/Game.sav"  "v1"             "manic keeps what its record proves"
 assert_file "$TREE/$R/Game.srm"  "v1"             "retroarch keeps what its record proves"
 assert_file "$TREE/$MG/Game.sav" "mister-ancient" "the seeded newcomer stayed put"
-if printf '%s' "$out" | grep -q '^  COPIED'; then
+if grep -q '^  COPIED' <<<"$out"; then
   fail "a refused seed copies nothing"; note "$(printf '%s' "$out" | grep '^  COPIED')"
 else
   ok "a refused seed copies nothing"
 fi
 # The reader has to be told the seed was seen and deliberately not used --
 # otherwise the conflict looks like the seed was simply forgotten.
-printf '%s' "$out" | grep -q 'seed=mister was NOT honoured' \
+grep -q 'seed=mister was NOT honoured' <<<"$out" \
   && ok "the log says the seed was refused, and why" \
   || { fail "the log says the seed was refused, and why"; note "$out"; }
 
@@ -399,10 +399,10 @@ out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 0 ] && ok "a missing folder is not a failed run" \
                 || fail "a missing folder is not a failed run -- got $rc"
 assert_file "$TREE/$R/Game.srm" "manic-v1" "the healthy row still bridges"
-printf '%s' "$out" | grep -q "skipping mapping row 'snes'" \
+grep -q "skipping mapping row 'snes'" <<<"$out" \
   && ok "the skipped row is named" \
   || { fail "the skipped row is named"; note "$out"; }
-printf '%s' "$out" | grep -q "$TREE/MiSTer/saves" \
+grep -q "$TREE/MiSTer/saves" <<<"$out" \
   && ok "the missing path is named" \
   || { fail "the missing path is named"; note "$out"; }
 
@@ -414,7 +414,7 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 1 ] && ok "undeclared participant exits 1" \
                 || fail "undeclared participant exits 1 -- got $rc"
-printf '%s' "$out" | grep -q 'undeclared participant: ghost' \
+grep -q 'undeclared participant: ghost' <<<"$out" \
   && ok "undeclared participant is named" \
   || { fail "undeclared participant is named"; note "$out"; }
 
@@ -451,7 +451,7 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 1 ] && ok "a duplicated participant exits 1" \
                 || fail "a duplicated participant exits 1 -- got $rc"
-printf '%s' "$out" | grep -q "names participant 'mister' more than once" \
+grep -q "names participant 'mister' more than once" <<<"$out" \
   && ok "the duplicated participant is named" \
   || { fail "the duplicated participant is named"; note "$out"; }
 assert_absent "$TREE/$R/Game.srm" "a rejected table bridges nothing at all"
@@ -475,11 +475,11 @@ mkfile "$TREE/$M/Game.sav" "manic-v2"          # manic legitimately wins
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 1 ] && ok "a failed copy exits 1" || fail "a failed copy exits 1 -- got $rc"
 assert_file "$TREE/$R/Game.srm" "manic-v2" "the copy that could succeed did"
-printf '%s' "$out" | grep -q '^  FAILED' \
+grep -q '^  FAILED' <<<"$out" \
   && ok "the failure is logged" || { fail "the failure is logged"; note "$out"; }
-printf '%s' "$out" | grep -q '^  UNRECORDED' \
+grep -q '^  UNRECORDED' <<<"$out" \
   && ok "not recording it is logged" || { fail "not recording it is logged"; note "$out"; }
-printf '%s' "$out" | grep -q 'failed: 1' \
+grep -q 'failed: 1' <<<"$out" \
   && ok "the summary counts it" || { fail "the summary counts it"; note "$out"; }
 if grep -q "$(sha_of "manic-v2")" "$TREE/$STATE"; then
   fail "state did not advance past the failed copy"
@@ -516,7 +516,7 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply --seed=mister); rc=$?
 [ "$rc" -eq 0 ] && ok "an inapplicable --seed is not fatal" \
                 || fail "an inapplicable --seed is not fatal -- got $rc"
-printf '%s' "$out" | grep -q 'appears in no mapping row' \
+grep -q 'appears in no mapping row' <<<"$out" \
   && ok "an inapplicable --seed warns" \
   || { fail "an inapplicable --seed warns"; note "$out"; }
 assert_file "$TREE/$R/Game.srm" "manic-v1" "the rest of the run is unaffected"
@@ -554,12 +554,12 @@ out=$(run_bridge --apply); rc=$?
 assert_file "$TREE/$M/Game.sav"  "manic-v2"  "manic left untouched"
 assert_file "$TREE/$R/Game.srm"  "v1"        "retroarch left untouched"
 assert_file "$TREE/$MG/Game.sav" "mister-v2" "mister left untouched"
-if printf '%s' "$out" | grep -q '^  COPIED'; then
+if grep -q '^  COPIED' <<<"$out"; then
   fail "a two-way conflict copies nothing"; note "$(printf '%s' "$out" | grep '^  COPIED')"
 else
   ok "a two-way conflict copies nothing"
 fi
-printf '%s' "$out" | grep -q '2 participants changed' \
+grep -q '2 participants changed' <<<"$out" \
   && ok "the message counts the participants that moved" \
   || { fail "the message counts the participants that moved"; note "$out"; }
 d=$(find "$TREE/.save-bridge/conflicts" -type d -name Game | head -n1)
@@ -587,7 +587,7 @@ rm -rf "${TREE:?}/.save-bridge/conflicts"; : > "$TREE/.save-bridge/conflicts"
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 2 ] && ok "a conflict with no stash is still a conflict" \
                 || fail "a conflict with no stash is still a conflict -- got $rc"
-printf '%s' "$out" | grep -q '^WARNING: could NOT stash' \
+grep -q '^WARNING: could NOT stash' <<<"$out" \
   && ok "the failed stash is unindented, where the cron's grep reaches it" \
   || { fail "the failed stash is unindented, where the cron's grep reaches it"; note "$out"; }
 assert_file "$TREE/$M/Game.sav" "manic-v2" "a failed stash still overwrites nothing on manic"
@@ -601,7 +601,7 @@ run_bridge --apply >/dev/null
 mkfile "$TREE/$M/Game.sav" "manic-v2"
 mkfile "$TREE/$R/Game.srm" "retro-v2"
 out=$(run_bridge --apply)
-if printf '%s' "$out" | grep -q '^WARNING:'; then
+if grep -q '^WARNING:' <<<"$out"; then
   fail "a stash that worked raises no WARNING"; note "$out"
 else
   ok "a stash that worked raises no WARNING"
@@ -704,10 +704,10 @@ mkfile "$TREE/$R/Game.srm" "retro-ancient"    # no record of its own, and differ
 out=$(run_bridge --apply --seed=manic); rc=$?
 [ "$rc" -eq 2 ] && ok "seeding a participant that has a record still conflicts" \
                 || fail "seeding a participant that has a record still conflicts -- got $rc"
-printf '%s' "$out" | grep -q 'seed=manic was NOT honoured' \
+grep -q 'seed=manic was NOT honoured' <<<"$out" \
   && ok "the refused seed is named although it is not the unknown one" \
   || { fail "the refused seed is named although it is not the unknown one"; note "$out"; }
-printf '%s' "$out" | grep -q 'manic agrees with its own record' \
+grep -q 'manic agrees with its own record' <<<"$out" \
   && ok "one matched participant reads as one" \
   || { fail "one matched participant reads as one"; note "$out"; }
 assert_file "$TREE/$M/Game.sav" "v1"            "manic keeps what its record proves"
@@ -737,18 +737,18 @@ out=$(run_bridge --apply); rc=$?
                 || fail "a size mismatch is not a conflict -- got $rc"
 assert_file "$TREE/$M/Game.sav" "manic-v1" "manic left untouched"     8192
 assert_file "$TREE/$R/Game.srm" "retro-v1" "retroarch left untouched" 131072
-if printf '%s' "$out" | grep -q '^  COPIED'; then
+if grep -q '^  COPIED' <<<"$out"; then
   fail "a size mismatch copies nothing"; note "$(printf '%s' "$out" | grep '^  COPIED')"
 else
   ok "a size mismatch copies nothing"
 fi
-printf '%s' "$out" | grep -q '^  SIZE .*manic=8192.*retroarch=131072' \
+grep -q '^  SIZE .*manic=8192.*retroarch=131072' <<<"$out" \
   && ok "the log names both participants and both lengths" \
   || { fail "the log names both participants and both lengths"; note "$out"; }
-printf '%s' "$out" | grep -q 'unchanged/skipped: 1' \
+grep -q 'unchanged/skipped: 1' <<<"$out" \
   && ok "the summary counts it as skipped" \
   || { fail "the summary counts it as skipped"; note "$out"; }
-if find "$TREE/.save-bridge/conflicts" -type f 2>/dev/null | grep -q .; then
+if grep -q . < <(find "$TREE/.save-bridge/conflicts" -type f 2>/dev/null); then
   fail "a size mismatch stashes nothing"
   note "$(find "$TREE/.save-bridge/conflicts" -type f)"
 else
@@ -760,7 +760,7 @@ fi
 # so an unindented line here is a push notification every ten minutes for as
 # long as the file sits in the directory -- which, for an FDS disk image, is
 # forever. '^WARNING:' is reserved for structural problems like a missing folder.
-if printf '%s' "$out" | grep -q '^WARNING:'; then
+if grep -q '^WARNING:' <<<"$out"; then
   fail "the size line does not match the cron's ^WARNING: grep"; note "$out"
 else
   ok "the size line does not match the cron's ^WARNING: grep"
@@ -810,10 +810,10 @@ assert_file   "$TREE/$MN/Zelda no Densetsu.sav" "fds-disk-image" \
               "the FDS disk image is left where it was" 131072
 assert_file   "$TREE/$RN/Kirbys Adventure.srm" "nes-sram" \
               "a listed length on the SAME row still bridges" 8192
-printf '%s' "$out" | grep -q '^  SIZE .*Zelda no Densetsu.*sizes=8192.*mister=131072' \
+grep -q '^  SIZE .*Zelda no Densetsu.*sizes=8192.*mister=131072' <<<"$out" \
   && ok "the log names the game, the row's list and the offending length" \
   || { fail "the log names the game, the row's list and the offending length"; note "$out"; }
-if printf '%s' "$out" | grep -q '^WARNING:'; then
+if grep -q '^WARNING:' <<<"$out"; then
   fail "an unlisted length does not match the cron's ^WARNING: grep"; note "$out"
 else
   ok "an unlisted length does not match the cron's ^WARNING: grep"
@@ -862,7 +862,7 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 1 ] && ok "a non-numeric sizes= exits 1" \
                 || fail "a non-numeric sizes= exits 1 -- got $rc"
-printf '%s' "$out" | grep -q "row 'nes' has a malformed sizes= field" \
+grep -q "row 'nes' has a malformed sizes= field" <<<"$out" \
   && ok "the malformed field is named" \
   || { fail "the malformed field is named"; note "$out"; }
 assert_absent "$TREE/$R/Game.srm" "a rejected table bridges nothing at all"
@@ -890,7 +890,7 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 1 ] && ok "a leading zero in sizes= exits 1" \
                 || fail "a leading zero in sizes= exits 1 -- got $rc"
-printf '%s' "$out" | grep -q "row 'nes' has a malformed sizes= field" \
+grep -q "row 'nes' has a malformed sizes= field" <<<"$out" \
   && ok "the leading-zero field is named" \
   || { fail "the leading-zero field is named"; note "$out"; }
 
@@ -901,7 +901,7 @@ new_tree
 variant_bridge "bare zero in sizes" 's#^  "nes|sizes=8192#  "nes|sizes=0,8192#'
 mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply); rc=$?
-if [ "$rc" -ne 1 ] && ! printf '%s' "$out" | grep -q 'malformed sizes= field'; then
+if [ "$rc" -ne 1 ] && ! grep -q 'malformed sizes= field' <<<"$out"; then
   ok "a bare 0 alongside another length is not malformed"
 else
   fail "a bare 0 alongside another length is not malformed -- got rc=$rc"; note "$out"
@@ -917,7 +917,7 @@ mkfile "$TREE/$M/Game.sav" "manic-v1"
 out=$(run_bridge --apply); rc=$?
 [ "$rc" -eq 1 ] && ok "a second sizes= field exits 1" \
                 || fail "a second sizes= field exits 1 -- got $rc"
-printf '%s' "$out" | grep -q "carries more than one sizes= field" \
+grep -q "carries more than one sizes= field" <<<"$out" \
   && ok "the duplicated constraint is named" \
   || { fail "the duplicated constraint is named"; note "$out"; }
 

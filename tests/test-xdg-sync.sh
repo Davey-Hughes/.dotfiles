@@ -81,7 +81,7 @@ before=$FAILURES
 exempted=0
 all=$(printf '%s\n%s\n%s\n' "$sh_vars" "$fish_vars" "$conf_vars" | sort -u)
 
-has() { printf '%s\n' "$2" | grep -qx "$1"; }
+has() { grep -qx "$1" <<<"$2"; }
 
 while IFS= read -r var; do
   [ -n "$var" ] || continue

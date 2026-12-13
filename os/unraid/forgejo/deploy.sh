@@ -112,7 +112,7 @@ ssh "$NAS" docker restart forgejo >/dev/null
 restart_pending=0
 
 for _ in $(seq 1 30); do
-  if curl -fsS "$HEALTH_URL" 2>/dev/null | grep -Eq '"status": *"pass"'; then
+  if grep -Eq '"status": *"pass"' < <(curl -fsS "$HEALTH_URL" 2>/dev/null); then
     echo "forgejo restarted and healthy"
     exit 0
   fi
