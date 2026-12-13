@@ -162,6 +162,9 @@ resolves_into_repo "$FAKE/.config/opencode/skills/i-have-adhd/SKILL.md" "config/
 resolves_into_repo "$FAKE/.config/.gemini/AGENTS.md" "config/.gemini/AGENTS.md"
 resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
 resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/i-have-adhd/SKILL.md" "config/.claude/skills/i-have-adhd/SKILL.md"
+if [ "$(uname)" = Darwin ]; then
+  resolves_into_repo "$FAKE/.local/bin/agy" "os/macos/home/.local/bin/agy"
+fi
 if [ "$(cat "$FAKE/.config/codex/config.pre-xdg.toml")" = '# machine-local Codex state' ] &&
    [ "$(cat "$FAKE/.config/codex/skills/existing/SKILL.md")" = '# downloaded skill' ]; then
   ok "Codex machine settings and existing skills preserved"

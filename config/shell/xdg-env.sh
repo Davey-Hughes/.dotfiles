@@ -102,8 +102,8 @@ export OPENCLAW_INCLUDE_ROOTS="${OPENCLAW_INCLUDE_ROOTS:-$HOME/.dotfiles/config/
 if [ -d "$XDG_CONFIG_HOME/.claude" ]; then
   export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$XDG_CONFIG_HOME/.claude}"
 fi
-# antigravity (agy) — no variable moves its ~/.gemini; the wrapper
-# os/arch/home/.local/bin/agy passes its --gemini_dir flag instead. herdr does
+# antigravity (agy) — no variable moves its ~/.gemini; the wrappers
+# os/{arch,macos}/home/.local/bin/agy pass its --gemini_dir flag instead. herdr does
 # not know the flag, so ANTIGRAVITY_CLI_CONFIG_DIR, which only herdr reads,
 # tells `herdr integration install antigravity-cli` where agy's hooks.json is.
 # Guarded on the dir existing: agy creates it only where the wrapper runs it,
