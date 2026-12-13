@@ -106,6 +106,8 @@ brew "gh"
 brew "git"
 # Quickly rewrite git repository history
 brew "git-filter-repo"
+# Official command-line tool for Gitea
+brew "gitea-cli"
 # Audit git repos for secrets (run by .githooks/pre-commit)
 brew "gitleaks"
 # Framework for layout and rendering of i18n text
@@ -238,8 +240,6 @@ brew "starship"
 brew "stow"
 # Opinionated Lua code formatter
 brew "stylua"
-# Command-line tool to interact with Gitea servers
-brew "tea"
 # General purpose fuzzy finder TUI
 brew "television"
 # Terminal multiplexer
