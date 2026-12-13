@@ -168,6 +168,10 @@ if status is-interactive
         alias gg="lazygit"
     end
 
+    if command -q tapback
+        alias tb="tapback"
+    end
+
     # CLAUDE_CONFIG_DIR is set globally in conf.d/xdg.fish (applies to non-interactive fish too).
 
     # if test -e $XDG_CONFIG_HOME/.claude/claude-api.txt
