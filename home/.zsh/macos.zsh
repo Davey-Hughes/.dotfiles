@@ -3,6 +3,7 @@ export PATH="$HOME/bin:$HOME/.toolbox/bin:$HOME/.cargo/bin:$PATH"
 export LIBRARY_PATH=":/usr/local/lib:$LIBRARY_PATH"
 
 eval "$(/opt/homebrew/bin/brew shellenv)"
+export PATH="$HOME/.local/bin:$PATH"
 
 if (( !$+commands[exa] && $+commands[gls] )); then
     alias l="gls -lah --color=auto"
