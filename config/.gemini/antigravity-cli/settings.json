@@ -1,6 +1,7 @@
 {
+  "allowNonWorkspaceAccess": true,
   "colorScheme": "tokyo night",
-  "model": "Claude Opus 5.5 (High)",
+  "model": "Gemini 4 Neon (High)",
   "permissions": {
     "allow": [
       "command(git add)",
@@ -27,6 +28,11 @@
     "/home/davey/.vim",
     "/home/davey/projects/vuetorrent",
     "/home/davey/projects/paru",
-    "/home/davey/projects/emu/eden-libretro"
+    "/home/davey/projects/emu/eden-libretro",
+    "/home/davey/projects/redextape",
+    "/home/davey/projects/taiyaku",
+    "/home/davey/projects/subcheck",
+    "/home/davey/projects/portfolio",
+    "/home/davey/projects/tapback"
   ]
 }
