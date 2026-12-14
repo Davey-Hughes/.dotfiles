@@ -95,7 +95,7 @@ A job runs as `cirunner` inside the runner's sandbox
   see, since nothing wipes the account between jobs;
 - read the world-readable parts of the disk, such as `/Users/Shared`,
   `/Applications` and `/opt/homebrew`;
-- read the runner's `.runner` file, whose token could impersonate the
+- read the runner's token file, with which it could impersonate the
   runner, and edit its `config.yml`, which the runner reads when it next
   starts: one job can change what later jobs get, such as their environment;
 - reach the services in `cirunner`'s session. The profile shuts out the ones
@@ -168,7 +168,8 @@ owned by root, and so are `ci-awake` and `prune-ci-caches` in
 `/usr/local/libexec`, which run outside the sandbox from their own
 LaunchAgents, so a job cannot change those three files. The two scripts do
 work on paths a job can write: `ci-awake`'s pid file in `~/.local/state`, the
-prune's skip count beside `.runner`, the job directories and the caches.
+prune's skip count in `~/.local/share/forgejo-runner`, the job directories
+and the caches.
 Neither writes through a link a job leaves at one of those files: each writes
 a new file beside the old one and renames it over, which replaces the link.
 The prune reads job directory names NUL-separated, so a newline in a name
@@ -437,8 +438,8 @@ The setup script generates the rest:
 
 | Path | |
 |---|---|
-| `/Users/cirunner/.config/forgejo-runner/config.yml` | capacity 1, label `macos:host`, `shutdown_timeout: 30m`, the job PATH |
-| `/Users/cirunner/.local/share/forgejo-runner/.runner` | the registration, written by `forgejo-runner register`; keep it |
+| `/Users/cirunner/.config/forgejo-runner/config.yml` | capacity 1, label `macos:host`, `shutdown_timeout: 30m`, the job PATH, and the connection to the forge with the runner's uuid |
+| `/Users/cirunner/.local/share/forgejo-runner/token` | the runner's token, which `config.yml` names in `token_url`; mode 600, keep it |
 | `/Users/cirunner/Library/LaunchAgents/xyz.daveynet.*.plist` | the runner, ci-awake and prune-ci-caches, loaded only in `cirunner`'s GUI session |
 | `/Users/cirunner/Library/Logs/*.log` | their logs, trimmed daily by `prune-ci-caches` |
 | `/Library/LaunchDaemons/xyz.daveynet.ci-runner-pf.plist` | the firewall loader |
@@ -458,12 +459,14 @@ installs nothing; the tests use it.
 1. Run `./install.sh` in `~/.dotfiles`. It stows this directory to
    `~/.config/ci-runner/` and installs the Brewfile, which has
    `forgejo-runner` and `rustup`.
-2. On the NAS, get a registration token with
-   `docker exec -u 1000 forgejo forgejo actions generate-runner-token`, and
-   write it to `~/.config/forgejo-runner/.regtoken` with mode 600.
+2. In the forge, open Site administration > Actions > Runners
+   (<https://forge.daveynet.xyz/admin/actions/runners>), choose Create new
+   runner, and name it `macos-davids-mbp`. Keep the page open: it shows the
+   runner's UUID and token.
 3. Run `sudo ~/.config/ci-runner/setup-cirunner.sh`. It asks for a password
-   for the new `cirunner` account; keep it in the password manager. It
-   registers the runner and deletes the token file.
+   for the new `cirunner` account; keep it in the password manager. Then it
+   asks for the UUID and token from step 2. The uuid goes into `config.yml`,
+   the token into `/Users/cirunner/.local/share/forgejo-runner/token`.
 4. Log `cirunner` in once, as in [After a reboot](#after-a-reboot). Its first
    login shows macOS's setup screens; skip them all, with no Apple Account.
    Then switch back.
@@ -472,8 +475,12 @@ installs nothing; the tests use it.
    `/Library/LaunchAgents`.
 6. Run `ci-watch`.
 
-Rerunning the setup script is safe. It keeps the account and its password,
-skips registration while `.runner` exists, and reinstalls every file. Earlier
+Rerunning the setup script is safe. It keeps the account, its password and
+the runner's connection, and reinstalls every file. An install made with the
+deprecated `forgejo-runner register` kept the runner's uuid and token in
+`/Users/cirunner/.local/share/forgejo-runner/.runner`. The script moves them
+into `config.yml` and the token file, then deletes `.runner`: runner 13 will
+not start while it exists beside a connection in `config.yml`. Earlier
 versions installed `ci-awake` and `prune-ci-caches` in
 `/Users/cirunner/.local/bin`; it deletes those copies. With `cirunner` logged
 in, it also restarts the three agents, stopping the runner as `ci-runner stop`
@@ -487,10 +494,8 @@ And it disables, for `cirunner`'s session, every agent in
 `/Library/LaunchAgents`, unloading any that is loaded: rerun it after
 installing an app that adds one there.
 
-To register again, under a new name for instance, run `ci-runner stop`,
-remove the runner in the forge's site administration, delete
-`/Users/cirunner/.local/share/forgejo-runner/.runner`, write a new token as in
-step 2, and rerun the script. `forgejo-runner register` takes the token only
-in its arguments, which any `cirunner` process can read, so the script
-refuses to register while a forgejo-runner of `cirunner`'s is running. A job
-process left running after its job could still read it.
+To connect it again, under a new name for instance, delete the runner in the
+forge's site administration, create a new one as in step 2, delete the token
+file with
+`cd / && sudo -u cirunner rm /Users/cirunner/.local/share/forgejo-runner/token`,
+and rerun the script. With no token file it asks for a UUID and token again.

@@ -3,7 +3,8 @@
 # account (README.md says why and how). Two modes:
 #
 #   sudo setup-cirunner.sh          install; idempotent, safe to re-run
-#   setup-cirunner.sh --render DIR  only write the generated files into DIR
+#   setup-cirunner.sh --render DIR  only write the generated files into DIR,
+#                                   with a placeholder runner uuid
 #
 # Each generated file comes from one render_* function that writes to stdout;
 # install mode renders into a private temp dir and installs from there.
@@ -16,12 +17,17 @@ CACHE_PORT=40480
 CACHE_PROXY_PORT=40481
 LOGS="$CI_HOME/Library/Logs"
 CI_CONFIG="$CI_HOME/.config/forgejo-runner/config.yml"
+# Where runner 13 looks for the registration file the deprecated register
+# command wrote. It refuses to start while one exists there and config.yml
+# declares a connection, so setup moves an old one into the connection.
 RUNNER_FILE="$CI_HOME/.local/share/forgejo-runner/.runner"
 FORGE_URL=https://forge.daveynet.xyz/
 RUNNER_NAME=macos-davids-mbp
-RUNNER_LABELS=macos:host
-TOKEN_FILE=/Users/davey/.config/forgejo-runner/.regtoken
+# The runner's token, which config.yml names through token_url.
+TOKEN_FILE="$CI_HOME/.local/share/forgejo-runner/token"
+UUID_PLACEHOLDER=00000000-0000-0000-0000-000000000000
 FORGEJO_RUNNER=/opt/homebrew/bin/forgejo-runner
+PLUTIL=/usr/bin/plutil
 RUSTUP=/opt/homebrew/opt/rustup/bin/rustup
 PF_LABEL=xyz.daveynet.ci-runner-pf
 PF_LOADER=/usr/local/libexec/ci-runner-pf
@@ -46,6 +52,8 @@ CI_DIRS=(.config .config/forgejo-runner .local .local/share .local/share/forgejo
   .local/state .cache .cache/act .cache/forgejo-runner
   Library Library/Caches Library/Developer Library/LaunchAgents Library/Logs)
 
+# render_config <uuid>: the connection takes the runner's uuid inline and its
+# token from TOKEN_FILE; with no labels of its own it uses runner.labels.
 render_config() {
   cat <<EOF
 log:
@@ -69,6 +77,13 @@ cache:
 
 host:
   workdir_parent: $CI_HOME/.cache/act
+
+server:
+  connections:
+    forge:
+      url: $FORGE_URL
+      uuid: $1
+      token_url: file://$TOKEN_FILE
 EOF
 }
 
@@ -274,9 +289,9 @@ render_sudoers() {
   echo "davey ALL=(cirunner) NOPASSWD: ALL"
 }
 
-render_all() { # render_all <dir>
+render_all() { # render_all <dir> [uuid]
   mkdir -p "$1"
-  render_config          > "$1/config.yml"
+  render_config "${2:-$UUID_PLACEHOLDER}" > "$1/config.yml"
   render_runner_plist    > "$1/xyz.daveynet.forgejo-runner.plist"
   render_awake_plist     > "$1/xyz.daveynet.ci-awake.plist"
   render_prune_plist     > "$1/xyz.daveynet.prune-ci-caches.plist"
@@ -441,30 +456,80 @@ install_files() {
   echo "  /Library/LaunchDaemons/$PF_LABEL.plist, $PF_LOADER, $CI_AWAKE, $PRUNE_CI_CACHES"
 }
 
-# register_runner < token file: the token reaches forgejo-runner through stdin
-# and sh, so sudo's log line, which records the command, never holds it.
-register_runner() {
-  as_cirunner /bin/sh -c 'read -r token; exec "$1" register --no-interactive \
-    --instance "$2" --token "$token" --name "$3" --labels "$4" --config "$5"' \
-    sh "$FORGEJO_RUNNER" "$FORGE_URL" "$RUNNER_NAME" "$RUNNER_LABELS" "$CI_CONFIG"
+# valid_uuid <s>, valid_token <s>: what the runner accepts. Spelled-out
+# character lists, not ranges, so the locale cannot widen them. A uuid that
+# passes cannot change the YAML it is written into.
+valid_uuid() {
+  local h='[0123456789abcdefABCDEF]'
+  [[ $1 =~ ^$h{8}-$h{4}-$h{4}-$h{4}-$h{12}$ ]]
+}
+valid_token() {
+  [[ $1 =~ ^[0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]+$ ]]
 }
 
-# do_register: register once, while no .runner exists. forgejo-runner register
-# takes the token only in its arguments, which any cirunner process can read,
-# so it refuses while a runner, and so perhaps a job, is running.
-do_register() {
-  if [ -f "$RUNNER_FILE" ]; then
-    echo "  already registered, skipping"
-    return 0
+# read_ci <file>: print a file in cirunner's home, read as cirunner. Only a
+# regular file, and at most 64 KiB of it: a job can leave a FIFO there, which a
+# plain read would wait on forever, or a link to something endless.
+read_ci() {
+  as_cirunner /bin/sh -c '[ -f "$1" ] && exec head -c 65536 "$1"' sh "$1"
+}
+
+# connect: settle the runner's connection to the forge before config.yml is
+# rendered. Sets RUNNER_UUID and leaves the token in TOKEN_FILE, taking both
+# from an old .runner, else from config.yml and TOKEN_FILE, else from davey.
+# Files in cirunner's home are read as cirunner: a job can leave a link there.
+# Neither value is printed: the uuid is half of the runner's credentials. The
+# token moves only through pipes and builtins, never a command line.
+connect() {
+  local uuid token cfg saved json
+  if [ -e "$RUNNER_FILE" ] || [ -L "$RUNNER_FILE" ]; then
+    json=$(read_ci "$RUNNER_FILE") || json=""
+    uuid=$(printf '%s' "$json" | as_cirunner "$PLUTIL" -extract uuid raw -o - - 2> /dev/null) || uuid=""
+    token=$(printf '%s' "$json" | as_cirunner "$PLUTIL" -extract token raw -o - - 2> /dev/null) || token=""
+    if ! valid_uuid "$uuid" || ! valid_token "$token"; then
+      stop "$RUNNER_FILE is no regular file holding a valid uuid and token; it is kept and nothing was written"
+    fi
+    echo "  moving the registration in $RUNNER_FILE into config.yml (uuid) and $TOKEN_FILE (token)"
+  else
+    token=$(read_ci "$TOKEN_FILE") || token=""
+    cfg=$(read_ci "$CI_CONFIG") || cfg=""
+    uuid=$(awk '$1 == "uuid:" { print $2; exit }' <<< "$cfg")
+    if valid_uuid "$uuid" && valid_token "$token"; then
+      RUNNER_UUID=$uuid
+      echo "  connected: config.yml holds the runner's uuid and $TOKEN_FILE its token"
+      return 0
+    fi
+    echo "  No connection yet: config.yml needs the runner's uuid and $TOKEN_FILE its token."
+    echo "  In the forge, open ${FORGE_URL}admin/actions/runners, choose Create new runner,"
+    echo "  name it $RUNNER_NAME, and paste the UUID and token it shows."
+    # Neither answer is shown: a token pasted at the wrong prompt stays off screen.
+    printf '  UUID (not shown): '
+    read -rs uuid || { echo; stop "no UUID given; nothing was written"; }
+    echo
+    valid_uuid "$uuid" || stop "that is not a UUID (8-4-4-4-12 hex digits); nothing was written"
+    printf '  Token (not shown): '
+    read -rs token || { echo; stop "no token given; nothing was written"; }
+    echo
+    valid_token "$token" || stop "a runner token has only letters and digits; nothing was written"
   fi
-  if pgrep -u "$RUNNER_USER" -x forgejo-runner > /dev/null; then
-    stop "a forgejo-runner of $RUNNER_USER is running, and its jobs could read the token: run ci-runner stop, then re-run"
-  fi
-  [ -s "$TOKEN_FILE" ] || stop "no token in $TOKEN_FILE (README.md, \"Rebuild from scratch\")"
-  register_runner < "$TOKEN_FILE" || stop "registration failed; $TOKEN_FILE kept"
-  [ -f "$RUNNER_FILE" ] || stop "register wrote no $RUNNER_FILE; $TOKEN_FILE kept"
-  rm -f "$TOKEN_FILE"
-  echo "  registered $RUNNER_NAME ($RUNNER_LABELS); token file deleted"
+  printf '%s\n' "$token" | put 600 "$TOKEN_FILE" || stop "cannot write $TOKEN_FILE"
+  saved=$(read_ci "$TOKEN_FILE") || saved=""
+  [ "$saved" = "$token" ] || stop "$TOKEN_FILE does not hold the token just written"
+  RUNNER_UUID=$uuid
+  echo "  token saved in $TOKEN_FILE, mode 600"
+}
+
+# retire_runner_file: once the installed config.yml holds the connection,
+# delete the old .runner, beside which the runner will not start. A link a job
+# left there is removed, not followed.
+retire_runner_file() {
+  local cfg
+  [ -e "$RUNNER_FILE" ] || [ -L "$RUNNER_FILE" ] || return 0
+  cfg=$(read_ci "$CI_CONFIG") || cfg=""
+  grep -qxF "      uuid: $RUNNER_UUID" <<< "$cfg" \
+    || stop "the installed config.yml lacks the runner's uuid; $RUNNER_FILE kept"
+  as_cirunner rm -f "$RUNNER_FILE"
+  echo "  deleted $RUNNER_FILE: config.yml and $TOKEN_FILE replace it"
 }
 
 do_install() {
@@ -574,13 +639,18 @@ do_install() {
     *) printf '%s\n' "$toolchains" | sed 's/^/  installed: /' ;;
   esac
 
-  # -------------------------------------------------------------- 5. files ----
-  say "5. files"
+  # --------------------------------------------------------- 5. connection ----
+  say "5. connection to Forgejo"
+  connect
+
+  # -------------------------------------------------------------- 6. files ----
+  say "6. files"
   WORK=$(mktemp -d)
   trap 'rm -rf "${WORK:?}"' EXIT
-  render_all "$WORK"
+  render_all "$WORK" "$RUNNER_UUID"
   install_files "$WORK" "$here"
   put 600 "$CI_CONFIG" < "$WORK/config.yml"
+  retire_runner_file
   for label in $AGENTS; do
     put 644 "$CI_HOME/Library/LaunchAgents/$label.plist" < "$WORK/$label.plist"
   done
@@ -589,15 +659,11 @@ do_install() {
   # change them.
   as_cirunner rm -f "$CI_HOME/.local/bin/ci-awake" "$CI_HOME/.local/bin/prune-ci-caches"
 
-  # ----------------------------------------------------------- 6. firewall ----
-  say "6. firewall"
+  # ----------------------------------------------------------- 7. firewall ----
+  say "7. firewall"
   reload system "$PF_LABEL" "/Library/LaunchDaemons/$PF_LABEL.plist"
   "$PF_LOADER" || stop "$PF_LOADER failed: $(cat "$PF_STATUS" 2> /dev/null)"
   echo "  anchor com.apple/900.ci-runner: $(cat "$PF_STATUS")"
-
-  # ----------------------------------------------------------- 7. register ----
-  say "7. register with Forgejo"
-  do_register
 
   # ------------------------------------------------------------- 8. agents ----
   say "8. LaunchAgents"
@@ -635,7 +701,7 @@ main() {
       ;;
     *)
       echo "usage: sudo $0          install" >&2
-      echo "       $0 --render DIR  write the generated files into DIR" >&2
+      echo "       $0 --render DIR  write the generated files into DIR (placeholder uuid)" >&2
       exit 2
       ;;
   esac

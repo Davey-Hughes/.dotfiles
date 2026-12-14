@@ -168,12 +168,20 @@ else
   check "capacity 1"          grep -qx '  capacity: 1' "$c"
   check "label macos:host"    grep -qx '  labels: \["macos:host"\]' "$c"
   check "shutdown_timeout"    grep -qx '  shutdown_timeout: 30m' "$c"
-  check "registration file"   grep -qx '  file: /Users/cirunner/.local/share/forgejo-runner/.runner' "$c"
+  check "legacy .runner path"  grep -qx '  file: /Users/cirunner/.local/share/forgejo-runner/.runner' "$c"
   check "job dirs"            grep -qx '  workdir_parent: /Users/cirunner/.cache/act' "$c"
   check "cache store"         grep -qx '  dir: /Users/cirunner/.cache/forgejo-runner/actcache' "$c"
   check "cache host"          grep -qx '  host: 127.0.0.1' "$c"
   check "GIT_CONFIG_NOSYSTEM" grep -qx '    GIT_CONFIG_NOSYSTEM: "1"' "$c"
   check "job PATH"            grep -qx '    PATH: /Users/cirunner/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin' "$c"
+  # the connection to the forge: the uuid inline (--render writes a placeholder),
+  # the token only in a file
+  check "server connections"  grep -qx '  connections:' "$c"
+  check "connection forge"    grep -qx '    forge:' "$c"
+  check "connection url"      grep -qx '      url: https://forge.daveynet.xyz/' "$c"
+  check "placeholder uuid"    grep -qx '      uuid: 00000000-0000-0000-0000-000000000000' "$c"
+  check "token from a file"   grep -qx '      token_url: file:///Users/cirunner/.local/share/forgejo-runner/token' "$c"
+  [ -s "$c" ] && ! grep -Eq '^ *token:' "$c" && ok "no token in config.yml" || fail "no token in config.yml"
 
   # the pf anchor lets through exactly the ports config.yml names, before it blocks
   ports=$(sed -nE 's/^  (port|proxy_port): ([0-9]+)$/\2/p' "$c" | sort -n | tr '\n' ' ')
@@ -1067,21 +1075,168 @@ echo gone > "$T/lc/bootout_fail"; : > "$T/calls"; sh_run 'SESSION_AGENTS="$LA"; 
   || { fail "setup: carries on, without claiming it unloaded it, when a failed bootout left the agent gone"; note "$(cat "$T/setup.out")"; }
 rm -f "$T/lc/bootout_fail"
 
-# do_register: refuses while a runner of cirunner's runs, since its jobs could
-# read the token from register's arguments; with none, it registers.
-echo 4242 > "$T/forgejo_pid"
-mkstub pgrep '[ "$*" = "-u cirunner -x forgejo-runner" ] && cat "'"$T"'/forgejo_pid" | grep .'
-echo token > "$T/regtoken"
-mkstub fake-runner ': > "'"$T"'/registered"'
-reg() { sh_run 'CI_HOME="$T"; RUNNER_FILE="$T/registered"; TOKEN_FILE="$T/regtoken"; FORGEJO_RUNNER="$T/bin/fake-runner"; do_register'; }
-rm -f "$T/registered"; : > "$T/calls"; reg; rc=$?
-[ "$rc" -eq 1 ] && grep -q 'forgejo-runner of cirunner is running' "$T/setup.out" && ! grep -q '^fake-runner' "$T/calls" && [ -s "$T/regtoken" ] \
-  && ok "setup: refuses to register while a forgejo-runner of cirunner's runs, keeping the token" \
-  || { fail "setup: refuses to register while a forgejo-runner of cirunner's runs, keeping the token"; note "$(head -3 "$T/setup.out")"; }
-: > "$T/forgejo_pid"; : > "$T/calls"; reg; rc=$?
-[ "$rc" -eq 0 ] && grep -q '^fake-runner register ' "$T/calls" && [ ! -e "$T/regtoken" ] \
-  && ok "setup: registers when no runner runs, and deletes the token file" || { fail "setup: registers when no runner runs, and deletes the token file"; note "$(head -3 "$T/setup.out")"; }
-rm -f "$T/bin/sandbox-exec" "$T/bin/pfctl" "$T/bin/plutil" "$T/bin/pgrep" "$T/bin/fake-runner"
+# connect: settles the runner's uuid and token before config.yml is rendered.
+# From an old .runner (migration), from config.yml and the token file (rerun),
+# or asked for (fresh install). It never prints the token or the uuid.
+sh_run 'render_config 0123abcd-0000-4000-8000-00000000abcd'
+check "setup: render_config puts the uuid it is given in the connection" grep -qx '      uuid: 0123abcd-0000-4000-8000-00000000abcd' "$T/setup.out"
+# plutil-json stands in for plutil -extract <key> raw -o - <file> on JSON.
+wstub plutil-json << 'EOF'
+src=$6; [ "$src" = - ] && src=/dev/stdin
+v=$(sed -n "s/.*\"$2\": *\"\([^\"]*\)\".*/\1/p" "$src")
+[ -n "$v" ] || { echo "$6: Could not extract value, error: No value at that key path or invalid key path: $2" >&2; exit 1; }
+printf '%s\n' "$v"
+EOF
+RH="$T/rhome"; mkdir -p "$RH"
+U1=0123abcd-0000-4000-8000-00000000abcd; TK1=Tok3nValue9
+U2=89abcdef-1111-4222-8333-444455556666; TK2=T0kenTwo
+reset_rh() { rm -f "$RH/.runner" "$RH/token" "$RH/config.yml" "$T/uuid"; : > "$T/calls"; }
+runner_json() { printf '{"WARNING":"w","id":7,"uuid":"%s","name":"macos-davids-mbp","token":"%s","address":"https://forge.daveynet.xyz/","labels":["macos:host"]}\n' "$U1" "$TK1" > "$RH/.runner"; }
+config_uuid() { printf 'server:\n  connections:\n    forge:\n      url: https://forge.daveynet.xyz/\n      uuid: %s\n' "$1" > "$RH/config.yml"; }
+conn() { sh_run 'CI_HOME="$RH"; RUNNER_FILE="$RH/.runner"; TOKEN_FILE="$RH/token"; CI_CONFIG="$RH/config.yml"; PLUTIL="$T/bin/plutil-json"; connect && echo "$RUNNER_UUID" > "$T/uuid"'; }
+mode() { ls -l "$1" 2> /dev/null | cut -c1-10; }
+
+reset_rh; runner_json; conn < /dev/null; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$T/uuid" 2> /dev/null)" = "$U1" ] && [ "$(cat "$RH/token" 2> /dev/null)" = "$TK1" ] \
+  && [ "$(mode "$RH/token")" = "-rw-------" ] && [ -f "$RH/.runner" ] \
+  && ok "setup: moves .runner's uuid and token into a connection, token file mode 600" \
+  || { fail "setup: moves .runner's uuid and token into a connection, token file mode 600"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+! grep -q -e "$TK1" -e "$U1" "$T/setup.out" && ok "setup: prints neither the token nor the uuid it moves" || fail "setup: prints neither the token nor the uuid it moves"
+check "setup: moving .runner over reads it with plutil" grep -q "^plutil-json -extract token raw -o - -$" "$T/calls"
+! grep -q 'register' "$T/calls" && ok "setup: registers nothing" || fail "setup: registers nothing"
+
+reset_rh; printf '{"uuid":"%s","name":"n"}\n' "$U1" > "$RH/.runner"; conn < /dev/null; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'STOP' "$T/setup.out" && [ ! -e "$RH/token" ] && [ -f "$RH/.runner" ] && ! grep -q "$U1" "$T/setup.out" \
+  && ok "setup: a .runner without a token stops, keeping .runner and writing no token file" \
+  || { fail "setup: a .runner without a token stops, keeping .runner and writing no token file"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+
+reset_rh; printf '%s\n' "$TK1" > "$RH/token"; config_uuid "$U1"; conn < /dev/null; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$T/uuid" 2> /dev/null)" = "$U1" ] && ! grep -q 'UUID' "$T/setup.out" && [ "$(cat "$RH/token")" = "$TK1" ] \
+  && ! grep -q -e "$TK1" -e "$U1" "$T/setup.out" \
+  && ok "setup: with a token file and a uuid in config.yml, connect asks nothing" \
+  || { fail "setup: with a token file and a uuid in config.yml, connect asks nothing"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+
+# A job can edit config.yml: a uuid that is not one is not carried into the YAML.
+reset_rh; printf '%s\n' "$TK1" > "$RH/token"; config_uuid 'x; rm'; conn < /dev/null; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'UUID (not shown):' "$T/setup.out" && grep -q 'STOP' "$T/setup.out" && [ ! -e "$T/uuid" ] \
+  && ok "setup: a malformed uuid in config.yml is not reused; it asks instead" \
+  || { fail "setup: a malformed uuid in config.yml is not reused; it asks instead"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+
+reset_rh; conn <<< "$U2
+$TK2"; rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$T/uuid" 2> /dev/null)" = "$U2" ] && [ "$(cat "$RH/token" 2> /dev/null)" = "$TK2" ] && [ "$(mode "$RH/token")" = "-rw-------" ] \
+  && grep -qF 'https://forge.daveynet.xyz/admin/actions/runners' "$T/setup.out" && grep -qF 'macos-davids-mbp' "$T/setup.out" \
+  && ok "setup: with nothing, connect asks for the uuid and token and saves the token" \
+  || { fail "setup: with nothing, connect asks for the uuid and token and saves the token"; note "rc $rc; $(head -4 "$T/setup.out")"; }
+! grep -qF "$TK2" "$T/setup.out" && ok "setup: does not echo the token it is given" || fail "setup: does not echo the token it is given"
+
+reset_rh; conn <<< "$TK1
+$TK1"; rc=$?
+[ "$rc" -eq 1 ] && [ ! -e "$RH/token" ] && ! grep -qF "$TK1" "$T/setup.out" \
+  && ok "setup: a token pasted as the uuid stops without echoing it" \
+  || { fail "setup: a token pasted as the uuid stops without echoing it"; note "rc $rc; $(head -4 "$T/setup.out")"; }
+
+reset_rh; conn <<< "$U2
+bad token!"; rc=$?
+[ "$rc" -eq 1 ] && [ ! -e "$RH/token" ] && ! grep -qF 'bad token!' "$T/setup.out" \
+  && ok "setup: a token with other characters stops without echoing it" \
+  || { fail "setup: a token with other characters stops without echoing it"; note "rc $rc; $(head -4 "$T/setup.out")"; }
+
+# Under a terminal, which echoes what is typed unless read -s turns that off,
+# neither the uuid nor the token appears on screen. Needs python3 for a pty.
+if command -v python3 > /dev/null 2>&1; then
+  on_tty() { # on_tty <answer>...: run connect on a pty, answering each prompt in turn
+    python3 -I - "$SETUP" "$RH" "$@" << 'EOF'
+import os, pty, select, sys, termios, time
+setup, home, answers = sys.argv[1], sys.argv[2], sys.argv[3:]
+# read -s turns echo off only after the prompt is printed: an answer sent
+# sooner would be echoed. Wait for that, up to 5 s; a read without -s never
+# turns it off, so its answer is still sent, and echoed, and the test fails.
+def echo_off():
+    end = time.time() + 5
+    while time.time() < end and termios.tcgetattr(fd)[3] & termios.ECHO:
+        time.sleep(0.01)
+prompts = [b"UUID (not shown):", b"Token (not shown):"]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", '. "$1" && CI_HOME=$2 && RUNNER_FILE=$2/.runner && TOKEN_FILE=$2/token && CI_CONFIG=$2/config.yml && connect', "connect", setup, home])
+out, sent, deadline = b"", 0, time.time() + 20
+while time.time() < deadline:
+    if not select.select([fd], [], [], 0.5)[0]:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    while sent < len(answers) and sent < len(prompts) and prompts[sent] in out:
+        echo_off()
+        os.write(fd, answers[sent].encode() + b"\n")
+        sent += 1
+_, status = os.waitpid(pid, 0)
+sys.stdout.write(out.decode(errors="replace"))
+sys.exit(os.waitstatus_to_exitcode(status))
+EOF
+  }
+  reset_rh; out=$(on_tty "$TK1"); rc=$?
+  [ "$rc" -eq 1 ] && grep -q 'UUID (not shown):' <<< "$out" && ! grep -qF "$TK1" <<< "$out" \
+    && ok "setup: on a terminal, a token pasted as the uuid is not echoed" \
+    || { fail "setup: on a terminal, a token pasted as the uuid is not echoed"; note "rc $rc; $(tr '\r\n' '  ' <<< "$out" | cut -c1-300)"; }
+  reset_rh; out=$(on_tty "$U2" "$TK2"); rc=$?
+  [ "$rc" -eq 0 ] && [ "$(cat "$RH/token" 2> /dev/null)" = "$TK2" ] && ! grep -qF -e "$U2" -e "$TK2" <<< "$out" \
+    && ok "setup: on a terminal, neither the uuid nor the token typed is echoed" \
+    || { fail "setup: on a terminal, neither the uuid nor the token typed is echoed"; note "rc $rc; $(tr '\r\n' '  ' <<< "$out" | cut -c1-300)"; }
+else
+  skip "setup: prompts on a terminal -- no python3"
+fi
+
+# retire_runner_file: deletes .runner, which the runner will not start beside a
+# connection, once config.yml holds the uuid moved from it.
+ret() { sh_run 'CI_HOME="$RH"; RUNNER_FILE="$RH/.runner"; TOKEN_FILE="$RH/token"; CI_CONFIG="$RH/config.yml"; RUNNER_UUID="$U1"; retire_runner_file'; }
+reset_rh; runner_json; config_uuid "$U1"; ret; rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$RH/.runner" ] && ! grep -q "$U1" "$T/setup.out" \
+  && ok "setup: deletes .runner once config.yml holds its uuid" || { fail "setup: deletes .runner once config.yml holds its uuid"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh; runner_json; config_uuid "$U2"; ret; rc=$?
+[ "$rc" -eq 1 ] && [ -f "$RH/.runner" ] && grep -q 'STOP' "$T/setup.out" \
+  && ok "setup: keeps .runner when config.yml lacks its uuid" || { fail "setup: keeps .runner when config.yml lacks its uuid"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh; echo sentinel > "$T/ret-sentinel"; ln -s "$T/ret-sentinel" "$RH/.runner"; config_uuid "$U1"; ret; rc=$?
+[ "$rc" -eq 0 ] && [ ! -L "$RH/.runner" ] && [ "$(cat "$T/ret-sentinel")" = sentinel ] \
+  && ok "setup: removes a link at .runner, not its target" || { fail "setup: removes a link at .runner, not its target"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh; config_uuid "$U1"; ret; rc=$?
+[ "$rc" -eq 0 ] && [ ! -s "$T/setup.out" ] && ok "setup: with no .runner, retire_runner_file does nothing" || fail "setup: with no .runner, retire_runner_file does nothing"
+
+# A job can leave a FIFO where setup reads, and reading one waits for a writer
+# forever. Each case runs under a 5-second limit and must end by itself.
+within() { # within <seconds> <command...>: its status, or 143 once it is killed
+  "${@:2}" & local pid=$! timer rc
+  ( sleep "$1"; kill "$pid" 2> /dev/null ) & timer=$!
+  wait "$pid"; rc=$?
+  kill "$timer" 2> /dev/null; wait "$timer" 2> /dev/null
+  return "$rc"
+}
+# unstick <file>...: release a reader still waiting on a FIFO, before it is deleted
+unstick() { local f; for f; do [ -p "$f" ] && ( exec 3<> "$f" ) 2> /dev/null; done; }
+conn_null() { conn < /dev/null; }
+reset_rh; mkfifo "$RH/token"; config_uuid "$U1"; within 5 conn_null; rc=$?; unstick "$RH/token"
+[ "$rc" -eq 1 ] && grep -q 'UUID (not shown):' "$T/setup.out" \
+  && ok "setup: a FIFO at the token file does not stall connect; it asks instead" \
+  || { fail "setup: a FIFO at the token file does not stall connect; it asks instead"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh; printf '%s\n' "$TK1" > "$RH/token"; mkfifo "$RH/config.yml"; within 5 conn_null; rc=$?; unstick "$RH/config.yml"
+[ "$rc" -eq 1 ] && grep -q 'UUID (not shown):' "$T/setup.out" \
+  && ok "setup: a FIFO at config.yml does not stall connect; it asks instead" \
+  || { fail "setup: a FIFO at config.yml does not stall connect; it asks instead"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh; mkfifo "$RH/.runner"; within 5 conn_null; rc=$?; unstick "$RH/.runner"
+[ "$rc" -eq 1 ] && grep -q 'STOP' "$T/setup.out" && [ -p "$RH/.runner" ] && [ ! -e "$RH/token" ] \
+  && ok "setup: a FIFO at .runner does not stall connect; it stops, writing nothing" \
+  || { fail "setup: a FIFO at .runner does not stall connect; it stops, writing nothing"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh; runner_json; mkfifo "$RH/config.yml"; within 5 ret; rc=$?; unstick "$RH/config.yml"
+[ "$rc" -eq 1 ] && grep -q 'STOP' "$T/setup.out" && [ -f "$RH/.runner" ] \
+  && ok "setup: a FIFO at config.yml does not stall retire_runner_file; it keeps .runner" \
+  || { fail "setup: a FIFO at config.yml does not stall retire_runner_file; it keeps .runner"; note "rc $rc; $(head -3 "$T/setup.out")"; }
+reset_rh
+rm -f "$T/bin/sandbox-exec" "$T/bin/pfctl" "$T/bin/plutil" "$T/bin/plutil-json"
 
 # --- install mode -------------------------------------------------------------
 section "install mode"

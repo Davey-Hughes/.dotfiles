@@ -108,12 +108,16 @@ macOS failure blocks a merge the way a Linux one does.
   date. If 13 does not work, build v12.13.2 from source with Go, which is
   installed, and run that instead of Homebrew's. *(Call made in review.)*
 - Registered at instance level like the other two, named `macos-davids-mbp`,
-  with one label, `macos:host`. Workflows use `runs-on: macos`. Get the
-  registration token on the NAS with
-  `docker exec -u 1000 forgejo forgejo actions generate-runner-token`, as for
-  endeavor.
-- `config.yml` in `~cirunner/.config/forgejo-runner/`, registration state
-  (`.runner`) in `~cirunner/.local/share/forgejo-runner/`, job working
+  with one label, `macos:host`. Workflows use `runs-on: macos`. The runner
+  connects through a `server.connections` entry in `config.yml`: the uuid
+  inline, the token in a file that `token_url` names. Forgejo's site
+  administration (Actions > Runners > Create new runner) gives both. The
+  first install registered with `forgejo-runner register` and a token from
+  `forgejo actions generate-runner-token`, as for endeavor; runner 13.3.0
+  deprecates `register`, and setup moved that registration over on
+  2026-12-13.
+- `config.yml` in `~cirunner/.config/forgejo-runner/`, the runner's token
+  (`token`) in `~cirunner/.local/share/forgejo-runner/`, job working
   directories and the actions/cache store under `~cirunner/.cache/`.
 - `capacity: 1`. `shutdown_timeout: 30m`, as on the other two: unset, it is
   0s, and stopping the runner cancels the running job (the endeavor README,
@@ -183,8 +187,9 @@ removes the prompt.
 `os/macos/config/ci-runner/` (stowed to `~/.config/ci-runner/`), modelled on
 `os/endeavour/config/ci-runner/`: a README, an idempotent
 `setup-cirunner.sh` run with sudo (account, group, sudoers rule, directories,
-config, LaunchAgent, rustup, registration from a token file it deletes after
-use), and the prune job's installer. The README says how to log `cirunner` in
+config, LaunchAgent, rustup, and the runner's connection to the forge: a uuid
+and token it asks for, or moves over from an old `.runner`), and the prune
+job's installer. The README says how to log `cirunner` in
 after a reboot.
 
 ### 7. The workflow changes, one repo at a time
@@ -342,7 +347,7 @@ on local ports, where a process it leaves behind can hold a port one of
 davey's apps expects; burn CPU, disk and battery; leave files in `cirunner`'s
 home outside `~/Library`, which later jobs see; read the world-readable parts
 of the disk (`/Users/Shared`, `/Applications`, `/opt/homebrew`); read the
-runner's `.runner` file, whose credentials could impersonate the runner
+runner's token file, whose token could impersonate the runner
 (Forgejo's security docs call this out for host runners), and edit its
 `config.yml`, which the next runner start reads; and reach the services of
 `cirunner`'s session, of which the profile closes those known to act outside
@@ -357,6 +362,8 @@ README draws the same line: a large reduction, not a seal.
 - Paths, the LaunchAgent's label and the scripts' structure, within the
   layout above.
 - How runner 13 registers (`register` or `server.connections` in the config).
+  Settled 2026-12-13: `server.connections`, with the token in a file; runner
+  13.3.0 marks `register` deprecated.
 - How the prune job measures and waits.
 - Each job's port, following its repo's conventions.
 - The exact required check names, which come from job and matrix names.
