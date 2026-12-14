@@ -1,0 +1,122 @@
+#!/bin/bash
+#
+# ci-runner -- control the Forgejo runner LaunchAgent that runs as cirunner.
+#
+#   ci-runner start    enable and load the agent, or start the runner if the
+#                      agent is loaded but the runner is not running
+#   ci-runner stop     stop the runner and unload the agent, disabled across
+#                      logins. A running job finishes first (up to 30 minutes);
+#                      the wait is shown as it goes
+#   ci-runner restart  stop the runner the same way, then start it again
+#   ci-runner status   launchd's view of the agent
+#   ci-runner logs     last 100 lines of the runner log (-f to follow)
+#
+# Stopping is a SIGTERM through launchd: forgejo-runner then finishes its job
+# (shutdown_timeout 30m) and exits 0, which its LaunchAgent leaves stopped.
+# Not a plain bootout: launchd kills a process 60 s after its SIGTERM, job or no.
+#
+# Runs as davey; every launchctl call goes through sudo -n -u cirunner.
+# Test overrides: CIRUNNER_HOME, DRAIN_MAX_SEC, DRAIN_POLL_SEC.
+
+RUNNER_USER=cirunner
+LABEL=xyz.daveynet.forgejo-runner
+CH="${CIRUNNER_HOME:-/Users/cirunner}"
+LOG="$CH/Library/Logs/forgejo-runner.log"
+PLIST="$CH/Library/LaunchAgents/$LABEL.plist"
+# shutdown_timeout (30m) plus a minute
+DRAIN_MAX_SEC="${DRAIN_MAX_SEC:-1860}"
+DRAIN_POLL_SEC="${DRAIN_POLL_SEC:-2}"
+
+usage() { echo "usage: ci-runner start|stop|restart|status|logs [-f]" >&2; exit 2; }
+[ $# -ge 1 ] || usage
+case "$1" in start | stop | restart | status | logs) ;; *) usage ;; esac
+
+UID_C=$(id -u "$RUNNER_USER" 2> /dev/null) || { echo "no such user: $RUNNER_USER"; exit 1; }
+DOMAIN="gui/$UID_C"
+
+lc() { sudo -n -u "$RUNNER_USER" launchctl "$@"; }
+
+# runner_pid: the pid launchd shows for the runner, else nothing.
+runner_pid() {
+  { lc print "$DOMAIN/$LABEL" 2> /dev/null || true; } | awk '$1 == "pid" && $2 == "=" { print $3; exit }'
+}
+
+# drain: SIGTERM the runner through launchd and wait, with progress, until
+# launchd shows no pid for it. Returns 0 once it is gone (or was not running);
+# 2 when launchd started a new one meanwhile; 1 when it is still running after
+# DRAIN_MAX_SEC.
+drain() {
+  local pid now waited=0 next=30
+  pid=$(runner_pid)
+  [ -n "$pid" ] || return 0
+  echo "stopping $LABEL (pid $pid): a running job finishes first, for up to $((DRAIN_MAX_SEC / 60)) minutes"
+  lc kill TERM "$DOMAIN/$LABEL" || true
+  while :; do
+    now=$(runner_pid)
+    if [ -z "$now" ]; then
+      echo "the runner exited after ${waited}s"
+      return 0
+    fi
+    if [ "$now" != "$pid" ]; then
+      echo "launchd started the runner again (pid $now)"
+      return 2
+    fi
+    if [ "$waited" -ge "$DRAIN_MAX_SEC" ]; then
+      echo "the runner is still running after ${waited}s"
+      return 1
+    fi
+    sleep "$DRAIN_POLL_SEC"
+    waited=$((waited + DRAIN_POLL_SEC))
+    if [ "$waited" -ge "$next" ]; then
+      echo "  still waiting for the job: ${waited}s"
+      next=$((next + 30))
+    fi
+  done
+}
+
+do_stop() {
+  local rc=0
+  lc disable "$DOMAIN/$LABEL" || { echo "cannot disable $LABEL (is /etc/sudoers.d/ci-runner installed?)" >&2; return 1; }
+  drain || rc=$?
+  [ "$rc" -ne 1 ] || echo "unloading it anyway: launchd kills it, and its job, within 60 s"
+  lc bootout "$DOMAIN/$LABEL" 2> /dev/null || echo "$LABEL was not loaded"
+  return 0
+}
+
+do_start() {
+  local err
+  lc enable "$DOMAIN/$LABEL" || { echo "cannot enable $LABEL (is /etc/sudoers.d/ci-runner installed?)" >&2; return 1; }
+  # bootstrap fails on a loaded job too, so its error is shown only when the
+  # job is not loaded.
+  if err=$(lc bootstrap "$DOMAIN" "$PLIST" 2>&1); then return 0; fi
+  if lc print "$DOMAIN/$LABEL" > /dev/null 2>&1; then
+    # Loaded: a drained runner stays down until started (a no-op if running).
+    lc kickstart "$DOMAIN/$LABEL" || { echo "cannot start $LABEL" >&2; return 1; }
+    return 0
+  fi
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  echo "cannot load $LABEL: is cirunner logged in?" >&2
+  return 1
+}
+
+case "$1" in
+  start) do_start ;;
+  stop) do_stop ;;
+  restart)
+    rc=0
+    drain || rc=$?
+    if [ "$rc" -eq 1 ]; then
+      echo "not started again: once ci-runner status shows no pid, run ci-runner start" >&2
+      exit 1
+    fi
+    do_start
+    ;;
+  status)
+    out=$(lc print "$DOMAIN/$LABEL" 2>&1) || { echo "$LABEL is not loaded"; exit 1; }
+    printf '%s\n' "$out" | grep -E '^[[:space:]]*(state|pid|runs|last exit code) ='
+    ;;
+  logs)
+    if [ "${2:-}" = "-f" ]; then exec sudo -n -u "$RUNNER_USER" tail -n 100 -f "$LOG"; fi
+    sudo -n -u "$RUNNER_USER" tail -n 100 "$LOG"
+    ;;
+esac

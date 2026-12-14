@@ -1,0 +1,230 @@
+#!/bin/bash
+#
+# Bound the macOS CI runner's disk use. Runs as cirunner from its LaunchAgent
+# (daily, 04:00); stdout and stderr go to ~/Library/Logs/prune-ci-caches.log, so
+# it prints one dated line per action taken or skipped.
+#
+#   1. Job dirs under WORKDIR_PARENT not touched for 2 days.
+#   2. The actions/cache store. The runner GCs it by age, never by size, and
+#      deleting blobs without bolt.db leaves an index pointing at missing files,
+#      so the reset removes cache/ and bolt.db together, with the runner stopped
+#      and unloaded: drained as ci-runner stop does (a job that started after
+#      the busy check finishes first), booted out so launchd cannot start it
+#      during the delete, then loaded again from its LaunchAgent plist.
+#   3. Cargo's download cache (registry cache + src) once it passes its limit.
+#   4. The three agents' logs in LOG_DIR, once one passes LOG_LIMIT_KB: copied
+#      to <log>.1, then emptied in place. This one runs even while a job does.
+#
+# Everything else that deletes waits for a gap between jobs ("busy" is what
+# ci-awake means: the runner has a child process). Env overrides: ACTCACHE_DIR,
+# STATE_FILE, ACTCACHE_LIMIT_MB, WAIT_MAX_SEC, POLL_SEC, WORKDIR_PARENT,
+# CARGO_LIMIT_MB, LOG_DIR, LOG_LIMIT_KB, DRY_RUN, DRAIN_MAX_SEC, DRAIN_POLL_SEC.
+
+set -u
+
+ACTCACHE_DIR=${ACTCACHE_DIR:-$HOME/.cache/forgejo-runner/actcache}
+STATE_FILE=${STATE_FILE:-$HOME/.local/share/forgejo-runner/.prune-state}
+ACTCACHE_LIMIT_MB=${ACTCACHE_LIMIT_MB:-20480}
+WAIT_MAX_SEC=${WAIT_MAX_SEC:-900}
+POLL_SEC=${POLL_SEC:-30}
+WORKDIR_PARENT=${WORKDIR_PARENT:-$HOME/.cache/act}
+CARGO_LIMIT_MB=${CARGO_LIMIT_MB:-5120}
+LOG_DIR=${LOG_DIR:-$HOME/Library/Logs}
+LOG_LIMIT_KB=${LOG_LIMIT_KB:-10240}
+DRY_RUN=${DRY_RUN:-0}
+# shutdown_timeout (30m) plus a minute
+DRAIN_MAX_SEC=${DRAIN_MAX_SEC:-1860}
+DRAIN_POLL_SEC=${DRAIN_POLL_SEC:-5}
+
+LABEL=xyz.daveynet.forgejo-runner
+DOMAIN="gui/$(id -u)"
+SERVICE="$DOMAIN/$LABEL"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+
+say() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+
+# This runs outside the runner's sandbox, on paths jobs can write. So it never
+# writes through one: put() renames a new file over the old, which replaces a
+# link a job planted there instead of following it. -h (BSD mv) or -T (GNU mv)
+# makes mv rename over a link to a directory rather than move the file into it.
+if mv --version > /dev/null 2>&1; then MV_OVER=-T; else MV_OVER=-h; fi
+# put <file> <command...>: file holds the command's output, via a mktemp file beside it.
+put() {
+  local target="$1" tmp
+  shift
+  tmp=$(mktemp "$target.XXXXXX") || return 1
+  "$@" > "$tmp" && mv -f "$MV_OVER" "$tmp" "$target" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
+busy() {
+  local runner
+  runner=$(pgrep -u "$(id -u)" -x forgejo-runner | head -1)
+  [ -n "$runner" ] && [ -n "$(pgrep -P "$runner")" ]
+}
+
+mb() { du -sm "$@" 2> /dev/null | awk '{ s += $1 } END { print s + 0 }'; }
+
+# runner_pid: the pid launchd shows for the runner, else nothing.
+runner_pid() {
+  { launchctl print "$SERVICE" 2> /dev/null || true; } | awk '$1 == "pid" && $2 == "=" { print $3; exit }'
+}
+
+# drain: stop the runner without cancelling its job. SIGTERM makes
+# forgejo-runner finish a running job and exit 0, which its LaunchAgent leaves
+# stopped; launchd itself would kill it 60 s after a bootout's SIGTERM. True
+# once launchd shows no pid for it.
+drain() {
+  local pid now waited=0
+  pid=$(runner_pid)
+  [ -n "$pid" ] || return 0
+  launchctl kill TERM "$SERVICE"
+  while :; do
+    now=$(runner_pid)
+    if [ -z "$now" ]; then
+      say "actcache: the runner exited after ${waited}s"
+      return 0
+    fi
+    if [ "$now" != "$pid" ]; then
+      say "actcache: launchd started the runner again (pid $now) while it drained"
+      return 1
+    fi
+    if [ "$waited" -ge "$DRAIN_MAX_SEC" ]; then
+      say "actcache: the runner is still running ${waited}s after SIGTERM; once it exits it stays down until ci-runner start"
+      return 1
+    fi
+    sleep "$DRAIN_POLL_SEC"
+    waited=$((waited + DRAIN_POLL_SEC))
+  done
+}
+
+# start_runner: load the runner again from its plist, with the setup script's
+# retry (launchd can take a moment to let a label go after a bootout); the last
+# attempt's error goes to the log. Jobs cannot write under ~/Library outside
+# Caches and Developer, nor link into it, so the plist is what setup wrote, the
+# same one launchd loads at every login.
+start_runner() {
+  for _ in 1 2 3 4 5; do
+    launchctl bootstrap "$DOMAIN" "$PLIST" 2> /dev/null && return 0
+    sleep 1
+  done
+  launchctl bootstrap "$DOMAIN" "$PLIST" && return 0
+  say "actcache: runner not started again (launchctl bootstrap failed); ci-runner start starts it"
+  return 1
+}
+
+clear_skips() {
+  [ -e "$STATE_FILE" ] || return 0
+  if [ "$DRY_RUN" = 1 ]; then say "would clear the skip count"; else rm -f "${STATE_FILE:?}"; fi
+}
+
+# 1. stale job dirs. A job names them, so the names are read NUL-separated: a
+# newline in one must not split it into paths of its own.
+if [ -d "$WORKDIR_PARENT" ]; then
+  if busy; then
+    say "job dirs: runner busy, skipped"
+  else
+    find "${WORKDIR_PARENT:?}" -mindepth 1 -maxdepth 1 -mtime +2 -print0 | while IFS= read -r -d '' dir; do
+      if [ "$DRY_RUN" = 1 ]; then
+        say "would remove stale job dir $dir"
+      else
+        rm -rf "${dir:?}" && say "removed stale job dir $dir"
+      fi
+    done
+  fi
+fi
+
+# 2. actions/cache store
+if [ ! -d "$ACTCACHE_DIR" ]; then
+  say "actcache: $ACTCACHE_DIR not present, skipped"
+else
+  size=$(mb "$ACTCACHE_DIR")
+  if [ "$size" -le "$ACTCACHE_LIMIT_MB" ]; then
+    say "actcache: ${size} MB, under the ${ACTCACHE_LIMIT_MB} MB limit"
+    clear_skips
+  else
+    waited=0
+    while busy && [ "$waited" -lt "$WAIT_MAX_SEC" ]; do
+      sleep "$POLL_SEC"; waited=$((waited + POLL_SEC))
+    done
+    if busy; then
+      skips=0
+      [ -f "$STATE_FILE" ] && skips=$(tr -dc '0-9' < "$STATE_FILE")
+      skips=$(( ${skips:-0} + 1 ))
+      if [ "$DRY_RUN" = 1 ]; then
+        say "actcache: ${size} MB over the limit, runner busy; would skip (skips would be $skips)"
+      else
+        put "$STATE_FILE" printf '%s\n' "$skips"
+        say "actcache: ${size} MB over the limit, runner still busy after ${waited}s; skipped, consecutive skips: $skips"
+        [ "$skips" -ge 3 ] && say "actcache: $skips skips in a row; run it by hand during a quiet period"
+      fi
+    elif [ "$DRY_RUN" = 1 ]; then
+      say "actcache: ${size} MB over the limit; would stop the runner, remove $ACTCACHE_DIR/cache and bolt.db, start the runner"
+    elif ! launchctl print "$SERVICE" > /dev/null 2>&1; then
+      # Not loaded: ci-runner stop, or no session. Nothing runs; it stays so.
+      rm -rf "${ACTCACHE_DIR:?}/cache" "${ACTCACHE_DIR:?}/bolt.db"
+      say "actcache: ${size} MB over the limit; reset done with the runner not loaded, left so"
+      clear_skips
+    else
+      say "actcache: ${size} MB over the limit; stopping the runner to reset it"
+      # Drained, then booted out: with the job unloaded, KeepAlive cannot start
+      # a runner that would open bolt.db while it goes. A runner launchd
+      # restarted in the gap between the drain and the bootout gets SIGTERM
+      # from the bootout, and a job it took in that gap dies with it within 60 s.
+      if ! drain; then
+        say "actcache: reset not done; the runner was not stopped"
+      else
+        launchctl bootout --wait "$SERVICE"
+        if launchctl print "$SERVICE" > /dev/null 2>&1; then
+          say "actcache: reset not done; the runner's job is still loaded after bootout"
+          if ! launchctl kickstart "$SERVICE"; then
+            # launchd can let the label go a moment late: then load it again.
+            if launchctl print "$SERVICE" > /dev/null 2>&1; then
+              say "actcache: runner not started again; ci-runner start starts it"
+            else
+              start_runner
+            fi
+          fi
+        else
+          rm -rf "${ACTCACHE_DIR:?}/cache" "${ACTCACHE_DIR:?}/bolt.db"
+          say "actcache: reset done; the first CI run per repo rebuilds its cache"
+          clear_skips
+          start_runner
+        fi
+      fi
+    fi
+  fi
+fi
+
+# 3. cargo download cache
+cargo_mb=$(mb "$HOME/.cargo/registry/cache" "$HOME/.cargo/registry/src")
+if [ "$cargo_mb" -gt "$CARGO_LIMIT_MB" ]; then
+  if busy; then
+    say "cargo: ${cargo_mb} MB over the ${CARGO_LIMIT_MB} MB limit, runner busy, skipped"
+  elif [ "$DRY_RUN" = 1 ]; then
+    say "cargo: ${cargo_mb} MB over the limit; would clear registry cache and src"
+  else
+    rm -rf "${HOME:?}/.cargo/registry/cache" "${HOME:?}/.cargo/registry/src"
+    say "cargo: ${cargo_mb} MB over the limit; cleared registry cache and src"
+  fi
+fi
+
+# 4. logs. launchd holds each one open for append (StandardOutPath), so a rename
+# would leave the writer on the renamed file: copy, then truncate in place. That
+# is safe because the sandbox keeps jobs out of LOG_DIR; the copy goes through
+# put() all the same. Not root's newsyslog: root must never rotate files in a
+# directory cirunner can write. A link or anything but a plain file is left alone.
+for name in forgejo-runner ci-awake prune-ci-caches; do
+  log="$LOG_DIR/$name.log"
+  if [ -L "$log" ] || [ ! -f "$log" ]; then continue; fi
+  bytes=$(wc -c < "$log" | tr -d ' ')
+  [ "${bytes:-0}" -gt $((LOG_LIMIT_KB * 1024)) ] || continue
+  if [ "$DRY_RUN" = 1 ]; then
+    say "logs: would trim $log ($((bytes / 1024)) KB) to $log.1"
+  else
+    put "$log.1" cat "$log" && : > "$log" \
+      && say "logs: trimmed $log ($((bytes / 1024)) KB); the old lines are in $log.1"
+  fi
+done
+exit 0

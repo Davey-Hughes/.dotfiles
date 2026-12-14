@@ -86,6 +86,8 @@ brew "fish-lsp"
 brew "flock"
 # Fast and simple Node.js version manager
 brew "fnm"
+# Official Actions runner for Forgejo instances
+brew "forgejo-runner"
 # Command-line fuzzy finder written in Go
 brew "fzf"
 # GNU compiler collection

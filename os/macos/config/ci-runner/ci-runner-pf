@@ -1,0 +1,27 @@
+#!/bin/bash
+# Keep the CI runner's pf anchor loaded and report whether it is. Run as root by
+# the xyz.daveynet.ci-runner-pf LaunchDaemon every 300 s; ci-watch reads the
+# status line: enabled=<0|1> rules=<n> checked=<epoch seconds>.
+# Exits 1 when pf is off or the anchor holds fewer than 2 rules.
+set -u
+
+ANCHOR=com.apple/900.ci-runner
+PF_ANCHOR_FILE=${PF_ANCHOR_FILE:-/etc/pf.anchors/ci-runner}
+PF_STATUS_FILE=${PF_STATUS_FILE:-/var/run/ci-runner-pf.status}
+
+# Each pfctl -E takes another enable reference, so only enable when pf is off.
+if ! pfctl -s info 2> /dev/null | grep -q 'Status: Enabled'; then
+  pfctl -E > /dev/null 2>&1
+fi
+pfctl -a "$ANCHOR" -f "$PF_ANCHOR_FILE" > /dev/null 2>&1
+
+enabled=0
+pfctl -s info 2> /dev/null | grep -q 'Status: Enabled' && enabled=1
+rules=$(pfctl -a "$ANCHOR" -s rules 2> /dev/null | wc -l | tr -d ' ')
+
+# Write via a temp file in the same directory so a reader never sees half a line.
+tmp="$PF_STATUS_FILE.$$"
+printf 'enabled=%s rules=%s checked=%s\n' "$enabled" "$rules" "$(date +%s)" > "$tmp" \
+  && mv -f "$tmp" "$PF_STATUS_FILE" || { rm -f "$tmp"; exit 1; }
+
+[ "$enabled" -eq 1 ] && [ "$rules" -ge 2 ]

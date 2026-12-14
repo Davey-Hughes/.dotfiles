@@ -1,0 +1,61 @@
+#!/bin/bash
+# Keep the Mac awake only while the Forgejo runner has a job running.
+# A job is a child process of forgejo-runner (the host executor runs each step
+# as one). caffeinate -w releases when that step ends; the next decision picks
+# up the next step. Usage: ci-awake [--once]   (default: loop, every 20 s)
+
+STATE="${AWAKE_STATE:-$HOME/.local/state/ci-awake.pid}"
+# This runs outside the runner's sandbox, and jobs can write STATE's directory.
+# So STATE is never written through: record() renames a new file over it, which
+# replaces a link a job planted there instead of following it, and a clear is a
+# delete. -h (BSD mv) or -T (GNU mv) makes mv rename over a link to a directory
+# rather than move the file into it.
+if mv --version > /dev/null 2>&1; then MV_OVER=-T; else MV_OVER=-h; fi
+
+# record <pid>: STATE holds pid, via a mktemp file beside it.
+record() {
+  local tmp
+  mkdir -p "$(dirname "$STATE")"
+  tmp=$(mktemp "$STATE.XXXXXX") || return 1
+  printf '%s\n' "$1" > "$tmp" && mv -f "$MV_OVER" "$tmp" "$STATE" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
+# recorded: the recorded pid. Only a plain file is read, and 16 bytes of it: a
+# FIFO a job leaves at STATE would block a read, a link to a device would never
+# end one.
+recorded() {
+  [ -f "$STATE" ] || return 0
+  head -c 16 "$STATE" 2> /dev/null | tr -dc '0-9'
+}
+
+held_alive() {
+  local pid
+  pid=$(recorded)
+  [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null
+}
+
+decide() {
+  local runner job=""
+  runner=$(pgrep -u "$(id -u)" -x forgejo-runner | head -1)
+  [ -n "$runner" ] && job=$(pgrep -P "$runner" | head -1)
+  if [ -n "$job" ]; then
+    held_alive && return 0
+    caffeinate -i -w "$job" < /dev/null > /dev/null 2>&1 &
+    record $!
+  else
+    held_alive && kill "$(recorded)" 2> /dev/null
+    rm -f "$STATE"
+  fi
+  return 0
+}
+
+if [ "${1:-}" = "--once" ]; then
+  decide
+else
+  while :; do
+    decide
+    sleep 20
+  done
+fi

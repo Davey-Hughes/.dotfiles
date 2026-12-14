@@ -1,0 +1,250 @@
+#!/bin/bash
+#
+# ci-watch -- what is the local Forgejo Actions runner doing right now?
+#
+# Runs as davey. cirunner's files are read through sudo -n -u cirunner (the
+# rule in /etc/sudoers.d/ci-runner); process queries need no sudo.
+#
+#   ci-watch          snapshot: session, runner, job, firewall and sandbox,
+#                     caches, log
+#   ci-watch -f       follow the runner log
+#   ci-watch top      top, for cirunner's processes
+#   ci-watch history  recent tasks this runner has handled
+#
+# Test overrides: CIRUNNER_HOME, PF_STATUS_FILE, SANDBOX_PROFILE_FILE, NOW,
+# SESSION_AGENTS_DIR, CIWATCH_PYTHON.
+
+RUNNER_USER=cirunner
+RUNNER_LABEL=xyz.daveynet.forgejo-runner
+CH="${CIRUNNER_HOME:-/Users/cirunner}"
+PF_STATUS="${PF_STATUS_FILE:-/var/run/ci-runner-pf.status}"
+SB_PROFILE="${SANDBOX_PROFILE_FILE:-/etc/ci-runner.sb}"
+SESSION_AGENTS="${SESSION_AGENTS_DIR:-/Library/LaunchAgents}"
+PYTHON="${CIWATCH_PYTHON:-/usr/bin/python3}"
+NOW="${NOW:-$(date +%s)}"
+LOG="$CH/Library/Logs/forgejo-runner.log"
+PRUNE_STATE="$CH/.local/share/forgejo-runner/.prune-state"
+PF_MAX_AGE=900
+UID_C=$(id -u "$RUNNER_USER" 2> /dev/null)
+
+cr() { sudo -n -u "$RUNNER_USER" "$@"; }
+
+SUDO_OK=1
+cr true > /dev/null 2>&1 || SUDO_OK=0
+NO_SUDO="  cannot read cirunner's files: is /etc/sudoers.d/ci-runner installed?"
+
+# task_repos: "<id> <owner/repo>" for every task line in the runner log.
+task_repos() {
+  cr cat "$LOG" 2> /dev/null | sed -nE 's/.*task ([0-9]+) repo is ([^ ]+).*/\1 \2/p'
+}
+
+# kernel_sandboxed <pid>: the kernel's answer to whether the process is in a
+# sandbox, 1 or 0 (sandbox_check). It also answers 1 for a pid that has gone,
+# which is harmless here: a process that has gone runs no job.
+kernel_sandboxed() {
+  "$PYTHON" -I -c 'import ctypes, sys
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+lib.sandbox_check.restype = ctypes.c_int
+lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+print(lib.sandbox_check(int(sys.argv[1]), None, 0))' "$1" 2> /dev/null
+}
+
+# sandbox_state <runner pids>: what follows "sandbox:" in the snapshot. "on"
+# when launchd starts the runner it has loaded under sandbox-exec with the
+# profile, only root can change the profile, and the kernel says each running
+# forgejo-runner is sandboxed. "not loaded" when launchd has no runner job and
+# no forgejo-runner runs, so nothing runs jobs: after ci-runner stop, or before
+# cirunner logs in. Otherwise "OFF (<reason>)". launchd's loaded job, not the
+# plist on disk, which can differ from it (a setup run cut short, a Program
+# key) and which a job may have planted.
+sandbox_state() {
+  local off
+  if [ "$SUDO_OK" -eq 0 ]; then
+    echo "OFF (cannot ask launchd about $RUNNER_LABEL: sudo as cirunner refused)"
+  elif ! cr launchctl print "gui/$UID_C/$RUNNER_LABEL" > /dev/null 2>&1; then
+    if [ -z "$1" ]; then
+      echo "not loaded (no runner runs: stopped with ci-runner stop, or cirunner not logged in)"
+    else
+      echo "OFF (launchd has no runner job, yet forgejo-runner runs as pid $(printf '%s\n' "$1" | tr '\n' ' ' | sed 's/ $//'): a runner launchd did not start cannot be checked)"
+    fi
+  else
+    off=$(sandbox_off "$1")
+    if [ -z "$off" ]; then echo on; else echo "OFF ($off)"; fi
+  fi
+}
+
+# sandbox_off <runner pids>: nothing when the loaded runner job and every
+# running forgejo-runner are sandboxed; otherwise the reason they are not.
+sandbox_off() {
+  local job args mode owner pid
+  job=$(cr launchctl print "gui/$UID_C/$RUNNER_LABEL" 2> /dev/null) \
+    || { echo "cannot ask launchd about $RUNNER_LABEL"; return; }
+  # The program launchd runs, then its first three arguments, one per line.
+  args=$(printf '%s\n' "$job" | awk '
+    /^[[:space:]]*program = / { s = $0; sub(/^[[:space:]]*program = /, "", s); prog = s }
+    /^[[:space:]]*arguments = [{]/ { on = 1; next }
+    on && /^[[:space:]]*[}]/ { on = 0 }
+    on && n < 3 { s = $0; sub(/^[[:space:]]+/, "", s); a[++n] = s }
+    END { print prog; for (i = 1; i <= n; i++) print a[i] }')
+  if [ "$args" != "$(printf '%s\n' /usr/bin/sandbox-exec /usr/bin/sandbox-exec -f "$SB_PROFILE")" ]; then
+    echo "launchd does not start the runner with /usr/bin/sandbox-exec -f $SB_PROFILE"
+    return
+  fi
+  if [ -L "$SB_PROFILE" ] || [ ! -f "$SB_PROFILE" ]; then
+    echo "no profile file at $SB_PROFILE"
+    return
+  fi
+  read -r mode _ owner _ <<< "$(ls -ld "$SB_PROFILE" 2> /dev/null)"
+  if [ "$owner" != root ]; then
+    echo "$SB_PROFILE is owned by ${owner:-an unknown user}, not root"
+    return
+  elif [ "${mode:5:1}" = w ] || [ "${mode:8:1}" = w ]; then
+    echo "$SB_PROFILE is writable by group or others ($mode)"
+    return
+  fi
+  for pid in $1; do
+    case "$(kernel_sandboxed "$pid")" in
+      1) ;;
+      0) echo "forgejo-runner pid $pid is not in a sandbox"; return ;;
+      *) echo "cannot ask the kernel whether forgejo-runner pid $pid is sandboxed"; return ;;
+    esac
+  done
+}
+
+# agents_on: the label of each agent in SESSION_AGENTS that is not disabled in
+# cirunner's session, where it would run outside the sandbox. Fails when
+# launchd's list cannot be read.
+agents_on() {
+  local f label off
+  off=$(cr launchctl print-disabled "gui/$UID_C" 2> /dev/null) || return 1
+  for f in "$SESSION_AGENTS"/*.plist; do
+    [ -f "$f" ] || continue
+    label=$(plutil -extract Label raw -o - "$f" 2> /dev/null) || continue
+    [ -n "$label" ] || continue
+    grep -qF -e "\"$label\" => disabled" -e "\"$label\" => true" <<< "$off" || echo "$label"
+  done
+}
+
+case "${1:-snapshot}" in
+  -f | follow)
+    exec sudo -n -u "$RUNNER_USER" tail -n 40 -f "$LOG"
+    ;;
+
+  top)
+    exec top -user "$RUNNER_USER"
+    ;;
+
+  history)
+    if [ "$SUDO_OK" -eq 0 ]; then echo "$NO_SUDO"; exit 1; fi
+    echo "Recent tasks handled by this runner (newest last):"
+    task_repos | tail -25 | awk '{printf "  task %-6s %s\n", $1, $2}'
+    echo
+    echo "Total seen in the current log: $(task_repos | wc -l | tr -d ' ')"
+    ;;
+
+  snapshot | status)
+    echo "=== session ==="
+    if [ -n "$(pgrep -u "$RUNNER_USER" -x loginwindow)" ]; then
+      echo "  cirunner is logged in"
+    else
+      echo "  cirunner is not logged in"
+      echo "  The runner can't run until it is: its LaunchAgent only loads in cirunner's session."
+      echo "  Fix: log cirunner in once with fast user switching, then switch back."
+    fi
+    echo
+
+    echo "=== runner ==="
+    pids=$(pgrep -u "$RUNNER_USER" -x forgejo-runner)
+    n=$(printf '%s\n' "$pids" | grep -c .)
+    runner=$(printf '%s\n' "$pids" | head -1)
+    if [ "$n" -eq 0 ]; then
+      echo "  WARNING: no forgejo-runner process: runner not running"
+    elif [ "$n" -eq 1 ]; then
+      echo "  forgejo-runner running  pid $runner  up $(ps -o etime= -p "$runner" 2> /dev/null | tr -d ' ')"
+    else
+      echo "  WARNING: $n forgejo-runner processes (pids $(printf '%s\n' "$pids" | tr '\n' ' ')): is the LaunchAgent loaded twice?"
+    fi
+    echo
+
+    echo "=== job ==="
+    job=""
+    [ -n "$runner" ] && job=$(pgrep -P "$runner" | head -1)
+    if [ -z "$job" ]; then
+      echo "  idle"
+    elif [ "$SUDO_OK" -eq 0 ]; then
+      echo "  running  pid $job  (repo unknown)"
+      echo "$NO_SUDO"
+    else
+      last=$(task_repos | tail -1)
+      printf '  task %-6s %-28s pid %s  %s\n' "${last%% *}" "${last#* }" "$job" \
+        "$(ps -o etime=,command= -p "$job" 2> /dev/null | cut -c1-60)"
+    fi
+    echo
+
+    echo "=== firewall ==="
+    enabled="" rules="" checked=""
+    if [ -r "$PF_STATUS" ]; then
+      read -r line < "$PF_STATUS"
+      for kv in $line; do
+        case "$kv" in
+          enabled=*) enabled=${kv#*=} ;;
+          rules=*) rules=${kv#*=} ;;
+          checked=*) checked=${kv#*=} ;;
+        esac
+      done
+    fi
+    valid=1
+    for v in "$enabled" "$rules" "$checked"; do
+      case "$v" in "" | *[!0-9]*) valid=0 ;; esac
+    done
+    age=0
+    [ "$valid" -eq 1 ] && age=$((NOW - checked))
+    if [ ! -r "$PF_STATUS" ]; then
+      echo "  firewall: MISSING (no status file at $PF_STATUS)"
+    elif [ "$valid" -eq 0 ]; then
+      echo "  firewall: MISSING (status file malformed: $line)"
+    elif [ "$age" -lt 0 ]; then
+      echo "  firewall: MISSING (status timestamp is in the future)"
+    elif [ "$enabled" -ne 1 ] || [ "$rules" -lt 2 ] || [ "$age" -gt "$PF_MAX_AGE" ]; then
+      echo "  firewall: MISSING (enabled=$enabled rules=$rules checked ${age}s ago)"
+    else
+      echo "  firewall: loaded ($rules rules, checked ${age}s ago)"
+    fi
+    echo "  sandbox: $(sandbox_state "$pids")"
+    if ! on=$(agents_on); then
+      echo "  agents: cannot read which of $SESSION_AGENTS are disabled for cirunner"
+    elif [ -n "$on" ]; then
+      echo "  WARNING: agents from $SESSION_AGENTS enabled in cirunner's session, outside the sandbox: ${on//$'\n'/, }; re-run setup-cirunner.sh"
+    else
+      echo "  agents: those in $SESSION_AGENTS are disabled for cirunner"
+    fi
+    echo
+
+    echo "=== caches ==="
+    if [ "$SUDO_OK" -eq 0 ]; then
+      echo "$NO_SUDO"
+    else
+      for p in "$CH/.cache/forgejo-runner/actcache" "$CH/.cache/act" "$CH/.cargo/registry"; do
+        printf '  %-6s %s\n' "$(cr du -sh "$p" 2> /dev/null | cut -f1)" "${p#"$CH"/}"
+      done
+      # Only a plain file, and 16 bytes of it: a FIFO or a link to a device that
+      # a job leaves there must not hang the snapshot.
+      skips=$(cr /bin/sh -c '[ -f "$1" ] && head -c 16 "$1"' sh "$PRUNE_STATE" 2> /dev/null | tr -d ' \n')
+      case "$skips" in *[!0-9]*) skips=0 ;; esac
+      if [ "${skips:-0}" -ge 3 ]; then
+        echo "  WARNING: cache prune skipped $skips times in a row (the runner is always busy); run prune-ci-caches by hand"
+      fi
+    fi
+    echo
+
+    echo "=== last 8 log lines ==="
+    if [ "$SUDO_OK" -eq 0 ]; then echo "$NO_SUDO"; else cr tail -n 8 "$LOG" 2>&1 | sed 's/^/  /'; fi
+    echo
+    echo "(ci-watch -f | top | history)"
+    ;;
+
+  *)
+    echo "usage: ci-watch [-f|follow] [top] [history]" >&2
+    exit 2
+    ;;
+esac

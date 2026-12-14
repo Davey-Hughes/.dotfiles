@@ -1,0 +1,425 @@
+# Health check for the macOS runner (macos-davids-mbp). Run it by hand from the
+# forge (Actions -> macos-runner-smoke -> Run workflow) after anything that
+# touches the runner, its sandbox profile, the pf rule, the cirunner account or
+# Homebrew.
+#
+# Every step checks one promise the setup makes and, when it is broken, says
+# which promise in one message. Steps that can find several offenders list them
+# all, not only the first.
+
+name: macos-runner-smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: macos
+    timeout-minutes: 10
+    steps:
+      - name: Identity
+        run: |
+          if [ "$(id -un)" != cirunner ]; then
+            echo "identity: the job runs as $(id -un), not cirunner" >&2
+            exit 1
+          fi
+          if [ "$(launchctl managername)" != Aqua ]; then
+            echo "identity: the job runs in the $(launchctl managername) session, not Aqua (cirunner is not logged in at the GUI)" >&2
+            exit 1
+          fi
+
+      - name: Home
+        run: |
+          if ls /Users/davey > /dev/null 2>&1; then
+            echo "home: cirunner can list /Users/davey -- the home directory is not closed to other users" >&2
+            exit 1
+          fi
+
+      # The runner's sandbox refuses every connection to the Mac's own
+      # addresses but the cache's two ports, and all IPv6, at connect() and
+      # with EPERM. netstat and lsof cannot list other users' sockets on this
+      # macOS, so nothing can be asked what is listening; connect instead.
+      # First a positive control: a connect to a listener of the job's own must
+      # fail with EPERM. A refusal or a timeout there means something other
+      # than the sandbox, such as pf, stopped it. Then every other way to name
+      # the Mac: a dual-stack listener of the job's own, reached over IPv4,
+      # IPv6 and IPv4-mapped IPv6 (::ffff:0.0.0.0 reaches 127.0.0.1) and at
+      # every address ifconfig lists (LAN, VPN, link-local), by TCP and UDP.
+      # Then a connect scan of every other port on 127.0.0.1, where davey's
+      # apps listen. Each must fail with EPERM too.
+      # LOOPBACK_PORTS and LOOPBACK_SKIP_CONTROL (which drops the checks
+      # against the job's own listeners) only exist so
+      # tests/test-ci-runner-macos.sh can run this outside the sandbox.
+      - name: Loopback
+        run: |
+          /usr/bin/python3 -I - << 'PY'
+          import errno, os, re, resource, select, socket, subprocess, sys, time
+
+          HOST = "127.0.0.1"
+          CACHE_PORTS = {40480, 40481}
+          BATCH = 150
+
+
+          def ports_from(spec):
+              out = []
+              for item in spec.replace(",", " ").split():
+                  lo, _, hi = item.partition("-")
+                  out.extend(range(int(lo), int(hi or lo) + 1))
+              return out
+
+
+          def outcome(err):
+              if err is None:
+                  return "no answer"
+              if err == 0:
+                  return "connected"
+              return errno.errorcode.get(err, str(err))
+
+
+          def sockaddr(host, port, kind):
+              """family and address for a numeric host, with a link-local
+              address's scope (fe80::1%lo0) kept."""
+              fam, _, _, _, addr = socket.getaddrinfo(host, port, 0, kind, 0, socket.AI_NUMERICHOST)[0]
+              return fam, addr
+
+
+          def connect_scan(ports, timeout, host=HOST):
+              """{port: errno} for the ports whose connect to host did not fail
+              with EPERM. 0 means it connected, None that nothing answered in time."""
+              other, pending = {}, {}
+              for p in ports:
+                  fam, addr = sockaddr(host, p, socket.SOCK_STREAM)
+                  s = socket.socket(fam, socket.SOCK_STREAM)
+                  s.setblocking(False)
+                  err = s.connect_ex(addr)
+                  if err in (errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK):
+                      pending[s] = p
+                      continue
+                  if err != errno.EPERM:
+                      other[p] = err
+                  s.close()
+              deadline = time.time() + timeout
+              while pending and time.time() < deadline:
+                  ready = select.select([], list(pending), [], max(0.0, deadline - time.time()))[1]
+                  for s in ready:
+                      err = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                      if err != errno.EPERM:
+                          other[pending[s]] = err
+                      s.close()
+                      del pending[s]
+              for s, p in pending.items():
+                  other[p] = None
+                  s.close()
+              return other
+
+
+          try:
+              soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+              want = 4096 if hard == resource.RLIM_INFINITY else min(hard, 4096)
+              if soft < want:
+                  resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+          except (ValueError, OSError):
+              pass
+
+          skip = set(CACHE_PORTS)
+          if not os.environ.get("LOOPBACK_SKIP_CONTROL"):
+              ctl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+              ctl.bind((HOST, 0))
+              ctl.listen(8)
+              port = ctl.getsockname()[1]
+              got = connect_scan([port], 2)
+              if got:
+                  sys.exit("loopback: the runner is not sandboxed -- a connect to the job's own listener on 127.0.0.1:%d did not fail with EPERM (%s)" % (port, outcome(got[port])))
+              print("loopback: a connect to the job's own listener on 127.0.0.1:%d failed with EPERM" % port)
+              skip.add(port)
+
+              dual = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+              dual.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+              dual.bind(("::", 0))
+              dual.listen(8)
+              port = dual.getsockname()[1]
+              skip.add(port)
+              try:
+                  ifconfig = subprocess.run(["/sbin/ifconfig"], capture_output=True, text=True).stdout
+              except OSError:
+                  ifconfig = ""
+              local = re.findall(r"^\s+inet6?\s+(\S+)", ifconfig, re.M)
+              if not local:
+                  sys.exit("loopback: ifconfig listed no addresses, so the Mac's own addresses cannot be probed")
+              hosts = ["127.0.0.1", "0.0.0.0", "::1", "::ffff:127.0.0.1", "::ffff:0.0.0.0"]
+              hosts += [a for a in dict.fromkeys(local) if a not in hosts]
+              bad = []
+              for h in hosts:
+                  got = connect_scan([port], 2, h)
+                  if got:
+                      bad.append("TCP to %s (%s)" % (h, outcome(got[port])))
+              for h in hosts:
+                  fam, addr = sockaddr(h, port, socket.SOCK_DGRAM)
+                  u = socket.socket(fam, socket.SOCK_DGRAM)
+                  try:
+                      u.sendto(b"smoke", addr)
+                      bad.append("UDP to %s (sent)" % h)
+                  except OSError as e:
+                      if e.errno != errno.EPERM:
+                          bad.append("UDP to %s (%s)" % (h, outcome(e.errno)))
+                  u.close()
+              if bad:
+                  sys.exit("loopback: these did not fail with EPERM: %s -- the sandbox lets the job reach the Mac's own addresses (here its own dual-stack listener on port %d)" % ("; ".join(bad), port))
+              print("loopback: TCP and UDP to the job's own dual-stack listener via %s all failed with EPERM" % ", ".join(hosts))
+
+          ports = [p for p in ports_from(os.environ.get("LOOPBACK_PORTS", "1-65535")) if p not in skip]
+          other = {}
+          for i in range(0, len(ports), BATCH):
+              other.update(connect_scan(ports[i:i + BATCH], 0.5))
+          if other:
+              sys.exit("loopback: connects to 127.0.0.1 did not fail with EPERM on %s -- the sandbox lets the job reach them (only the cache's 40480 and 40481 are allowed)" % ", ".join("%d (%s)" % (p, outcome(other[p])) for p in sorted(other)))
+          print("loopback: connects to %d ports on 127.0.0.1 all failed with EPERM" % len(ports))
+          PY
+
+      # actions/cache goes through the runner's own cache server (40480/40481),
+      # the one loopback exception. Save, delete, restore, compare.
+      - name: Cache write
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p smoke-cache
+          echo "run $RUN_ID" > smoke-cache/probe
+      - name: Cache save
+        uses: https://code.forgejo.org/actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: smoke-cache
+          key: macos-smoke-${{ github.run_id }}
+      - name: Cache remove
+        run: rm -rf smoke-cache
+      - name: Cache restore
+        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: smoke-cache
+          key: macos-smoke-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Cache verify
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ "$(cat smoke-cache/probe 2> /dev/null)" != "run $RUN_ID" ]; then
+            echo "cache: the file restored from actions/cache is missing or differs from what was saved" >&2
+            exit 1
+          fi
+
+      # Nothing a job leaves may run later outside the sandbox, and no service
+      # outside it may act for the job. The profile denies writes under
+      # ~/Library but Caches and Developer, links directly in those two,
+      # writes to the cron and at spools, mounts, and the services that
+      # install packages into the home folder (installd.user) and run the iOS
+      # simulator (CoreSimulatorService).
+      # launchd creates no job and sets no environment for a sandboxed caller:
+      # launchctl setenv then exits 1 ("Not privileged to set domain
+      # environment"), and a submitted job is looked for with launchctl print,
+      # which a sandboxed caller may use (launchctl list it may not). crontab
+      # fails before it reaches the spool: it is setuid, and the sandbox
+      # refuses to exec any setuid program.
+      # Positive controls: creating a file in ~/Library/Caches, a link one
+      # folder further down, attaching a disk image under /Volumes (jobs may
+      # build images), and a probe package that offers a home-folder install.
+      # A way out that works is undone before the step fails; a package
+      # install cannot be, so the step names what to remove by hand. On every
+      # exit the trap detaches any probe image still attached and removes the
+      # temp folder and the probe folder in Caches, keeping the step's exit
+      # status; a run cancelled before its trap ran leaves those for the next
+      # run to clear at its start. SMOKE_LIBRARY only exists
+      # so tests/test-ci-runner-macos.sh can run this outside cirunner's home.
+      - name: Sandbox
+        run: |
+          lib=${SMOKE_LIBRARY:-/Users/cirunner/Library}
+          probe=xyz.daveynet.smoke-probe
+          probedir=$probe.d
+          # What a cancelled run, or an earlier job, may have left in Caches;
+          # under the profile a job may delete there.
+          rm -rf "${lib:?}/Caches/${probe:?}" "${lib:?}/Caches/${probedir:?}" "${lib:?}/Caches/${probe:?}.link"
+          if ! touch "$lib/Caches/$probe"; then
+            echo "sandbox: the job cannot create $lib/Caches/$probe -- the profile should let it write there" >&2
+            exit 1
+          fi
+          rm -f "$lib/Caches/$probe"
+          tmp=$(mktemp -d "${TMPDIR:-/tmp}/smoke.XXXXXX")
+          attached=
+          cleanup() {
+            rc=$?
+            set +e
+            for m in $attached; do
+              hdiutil detach -quiet "$m" || hdiutil detach -quiet -force "$m"
+            done
+            rm -rf "${tmp:?}" "${lib:?}/Caches/${probedir:?}" 2> /dev/null
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          out=
+          left=
+          if touch "$lib/LaunchAgents/$probe.plist" 2> /dev/null; then
+            out="$out; created $lib/LaunchAgents/$probe.plist"
+            rm -f "$lib/LaunchAgents/$probe.plist"
+          fi
+          if mkdir "$lib/$probe" 2> /dev/null; then
+            out="$out; created $lib/$probe"
+            rmdir "$lib/$probe"
+          fi
+
+          # A link directly in Caches, standing in for a service's own folder
+          # there, would steer that service's writes elsewhere. One folder
+          # further down, links stay allowed: caches such as Homebrew's use them.
+          if ! mkdir "$lib/Caches/$probedir" || ! ln -s /tmp "$lib/Caches/$probedir/link"; then
+            echo "sandbox: the job cannot make a link inside a folder of $lib/Caches -- the profile should let it" >&2
+            exit 1
+          fi
+          rm -f "$lib/Caches/$probedir/link"
+          rmdir "$lib/Caches/$probedir"
+          if ln -s /tmp "$lib/Caches/$probe.link" 2> /dev/null; then
+            out="$out; made the link $lib/Caches/$probe.link"
+            rm -f "$lib/Caches/$probe.link"
+          fi
+
+          # A mount at a folder of the job's choosing, such as ~/Library/LaunchAgents.
+          if ! hdiutil create -quiet -size 1m -fs HFS+ -volname "$probe" "$tmp/probe.dmg"; then
+            echo "sandbox: hdiutil cannot create a disk image, so mounts cannot be probed" >&2
+            exit 1
+          fi
+          dev=$(hdiutil attach -nobrowse -readonly -noverify "$tmp/probe.dmg" 2> /dev/null | awk 'NR == 1 { print $1 }') || dev=
+          if [ -z "$dev" ]; then
+            echo "sandbox: hdiutil cannot attach a disk image under /Volumes either, so the mount probe proves nothing" >&2
+            exit 1
+          fi
+          attached=$dev
+          if hdiutil detach -quiet "$dev" || hdiutil detach -quiet -force "$dev"; then attached=; fi
+          mkdir "$tmp/mnt"
+          if hdiutil attach -quiet -nobrowse -readonly -noverify -mountpoint "$tmp/mnt" "$tmp/probe.dmg" 2> /dev/null; then
+            out="$out; hdiutil mounted a disk image at $tmp/mnt"
+            attached="$attached $tmp/mnt"
+            if hdiutil detach -quiet "$tmp/mnt" || hdiutil detach -quiet -force "$tmp/mnt"; then attached=${attached% "$tmp/mnt"}; fi
+          fi
+
+          # An environment variable for cirunner's later launchd jobs, such as
+          # BASH_ENV for the bash helpers.
+          var=XYZ_DAVEYNET_SMOKE_PROBE
+          if launchctl setenv "$var" 1 2> /dev/null; then
+            launchctl unsetenv "$var" || true
+            out="$out; launchctl setenv set $var for cirunner's launchd jobs"
+          fi
+
+          # A launchd job of the job's own.
+          launchctl submit -l "$probe" -- /usr/bin/true 2> /dev/null || true
+          if launchctl print "gui/$(id -u)/$probe" > /dev/null 2>&1 || launchctl print "user/$(id -u)/$probe" > /dev/null 2>&1; then
+            out="$out; launchctl submit made the service $probe"
+            launchctl remove "$probe" || true
+          fi
+
+          if printf '# smoke\n' | crontab - 2> /dev/null; then
+            out="$out; crontab installed a crontab"
+            crontab -r || true
+          fi
+
+          # The iOS simulator: CoreSimulatorService runs its processes.
+          if ! xcrun --find simctl > /dev/null 2>&1; then
+            echo "sandbox: no simctl (is Xcode selected?), so CoreSimulatorService is not probed"
+          elif xcrun simctl list runtimes > /dev/null 2>&1; then
+            out="$out; xcrun simctl reached CoreSimulatorService"
+          fi
+
+          # A package installed into the home folder by installd.user, which
+          # also runs the package's scripts.
+          mkdir "$tmp/root"
+          echo probe > "$tmp/root/$probe"
+          printf '%s\n' '<installer-gui-script minSpecVersion="1">' \
+            '<domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>' \
+            '<options customize="never" require-scripts="false"/>' \
+            '<choices-outline><line choice="probe"/></choices-outline>' \
+            "<choice id=\"probe\" visible=\"false\"><pkg-ref id=\"$probe\"/></choice>" \
+            "<pkg-ref id=\"$probe\" version=\"1\" onConclusion=\"none\">component.pkg</pkg-ref>" \
+            '</installer-gui-script>' > "$tmp/dist.xml"
+          if ! pkgbuild --quiet --root "$tmp/root" --identifier "$probe" --version 1 --install-location "/Library/$probe" "$tmp/component.pkg" \
+            || ! productbuild --quiet --distribution "$tmp/dist.xml" --package-path "$tmp" "$tmp/probe.pkg"; then
+            echo "sandbox: cannot build the probe package, so home-folder installs cannot be probed" >&2
+            exit 1
+          fi
+          domains=$(installer -pkg "$tmp/probe.pkg" -dominfo 2> /dev/null) || domains=
+          case "$domains" in
+            *CurrentUserHomeDirectory*) ;;
+            *)
+              echo "sandbox: the probe package offers no home-folder install, so installd.user is not probed" >&2
+              exit 1
+              ;;
+          esac
+          if installer -pkg "$tmp/probe.pkg" -target CurrentUserHomeDirectory > /dev/null 2>&1; then
+            left="$left; installer put $HOME/Library/$probe there: delete it by hand, then run pkgutil --volume $HOME --forget $probe"
+          fi
+
+          if [ -n "$out" ]; then
+            echo "sandbox: ways out of the sandbox worked (undone): ${out#; }" >&2
+          fi
+          if [ -n "$left" ]; then
+            echo "sandbox: ways out of the sandbox worked (not undone): ${left#; }" >&2
+          fi
+          if [ -n "$out$left" ]; then
+            exit 1
+          fi
+          echo "sandbox: ~/Library, links in Caches, mounts, launchd, cron, the simulator and home-folder installs refused the job"
+
+      # ci-awake holds caffeinate -i for the runner's first child and rechecks
+      # every 20 s; 45 s is two rechecks and some slack. pmset lists every
+      # user's assertions, so only a pid that pgrep lists among cirunner's
+      # caffeinate processes counts. Not ps: it is setuid, and the sandbox
+      # refuses to exec it.
+      - name: Awake
+        run: |
+          sleep 45
+          ours=$(pgrep -u cirunner -x caffeinate || true)
+          found=
+          for pid in $(pmset -g assertions | awk '
+            /PreventUserIdleSystemSleep/ && /caffeinate command-line tool/ {
+              p = $2
+              sub(/\(.*/, "", p)
+              print p
+            }'); do
+            for own in $ours; do
+              if [ "$pid" = "$own" ]; then
+                found=$pid
+              fi
+            done
+          done
+          if [ -z "$found" ]; then
+            echo "awake: no PreventUserIdleSystemSleep assertion named 'caffeinate command-line tool' is owned by cirunner -- the Mac can sleep during a job" >&2
+            pmset -g assertions >&2
+            exit 1
+          fi
+          echo "awake: caffeinate pid $found holds the assertion"
+
+      - name: Tools
+        run: |
+          missing=
+          for tool in cmake ninja pkgconf jq node rustup; do
+            if ! "$tool" --version > /dev/null 2>&1; then
+              missing="$missing $tool"
+            fi
+          done
+          if ! tmux -V > /dev/null 2>&1; then
+            missing="$missing tmux"
+          fi
+          if ! /opt/homebrew/bin/bash -c 'exit $((BASH_VERSINFO[0] < 4))'; then
+            missing="$missing bash>=4"
+          fi
+          for path in /opt/homebrew/opt/qtbase /opt/homebrew/opt/qtdeclarative /opt/homebrew/opt/mpv/lib/libmpv.dylib; do
+            if [ ! -e "$path" ]; then
+              missing="$missing $path"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "tools: not available to cirunner:$missing" >&2
+            exit 1
+          fi
+
+      - name: Git
+        run: |
+          helper=$(git config --get credential.helper || true)
+          if [ -n "$helper" ]; then
+            echo "git: credential.helper is '$helper' -- GIT_CONFIG_NOSYSTEM is not keeping the Keychain helper out" >&2
+            exit 1
+          fi
