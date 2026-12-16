@@ -12,6 +12,7 @@ herdr server is touched.
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -64,6 +65,39 @@ else:
     sys.exit(2)
 '''
 
+# Runs a command on the machine `herdr --remote` is attached to: here, with
+# $HERDR_STUB/<target> for its herdr to answer from. Like ssh on a shared
+# connection, it needs the control socket -S names. Without one, ssh connects
+# by itself, which is noted in `connections`, and in `logins` unless the options
+# rule that out too.
+SSH_STUB = '''#!/usr/bin/env python3
+import getopt, os, subprocess, sys, time
+from pathlib import Path
+stub = Path(os.environ['HERDR_STUB'])
+options, (target, *command) = getopt.getopt(sys.argv[1:], 'nTCF:S:o:O:')
+sockets = [Path(value) for flag, value in options if flag == '-S']
+shared = bool(sockets) and sockets[0].exists()
+if ('-O', 'check') in options:
+    if (stub / target / 'closing').exists():   # gone right after this check
+        sockets[0].unlink()
+    sys.exit(0 if shared else 255)
+if not shared:
+    (stub / 'connections').touch()
+    if ('-o', 'PreferredAuthentications=none') not in options:
+        (stub / 'logins').touch()
+    sys.exit(255)
+if (stub / target / 'hang').exists():
+    time.sleep(30)
+if (stub / target / 'slow').exists():   # still answers in time
+    (stub / target / 'slow').rename(stub / target / 'slow-started')
+    time.sleep(1.6)
+if (stub / target / 'miss').exists():   # this one query fails
+    (stub / target / 'miss').unlink()
+    sys.exit(255)
+sys.exit(subprocess.run(['sh', '-c', ' '.join(command)],
+                        env={**os.environ, 'HERDR_STUB': str(stub / target)}).returncode)
+'''
+
 
 @unittest.skipUnless(shutil.which('tmux') and shutil.which('bash'), 'needs tmux and bash')
 class HerdrBridgeTests(unittest.TestCase):
@@ -78,9 +112,14 @@ class HerdrBridgeTests(unittest.TestCase):
         self.stub.mkdir()
         self.bin = self.dir / 'bin'
         self.bin.mkdir()
-        cli = self.bin / 'herdr'
-        cli.write_text(CLI_STUB)
-        cli.chmod(0o755)
+        # The far machine's herdr sits elsewhere, under a path that needs quoting.
+        self.far_cli = self.dir / 'far bin/herdr'
+        self.far_cli.parent.mkdir()
+        for path, stub in ((self.bin / 'herdr', CLI_STUB), (self.far_cli, CLI_STUB),
+                           (self.bin / 'ssh', SSH_STUB)):
+            path.write_text(stub)
+            path.chmod(0o755)
+        self.master = self.dir / 'ctl-%C'
         self.started = False
         self.loop = None
 
@@ -103,19 +142,23 @@ class HerdrBridgeTests(unittest.TestCase):
         env['HERDR_STUB'] = str(self.stub)
         return env
 
-    def pane(self, name, *args, cwd=None):
-        """A pane whose process is called `name`, with `args` on its command line.
+    def client(self, name, *args, script='sleep 120; :'):
+        """The command line of a process called `name`, with `args` at its end.
 
         A copy of bash under that name, so it accepts any trailing arguments
         (they become $0, $1...) and stays up; the `; :` keeps bash from
-        exec'ing sleep in its place. It runs in `cwd` if given.
+        exec'ing sleep in its place.
         """
         program = self.dir / 'clients' / name
         program.parent.mkdir(exist_ok=True)
         if not program.exists():
             shutil.copyfile(shutil.which('bash'), program)
             program.chmod(0o755)
-        command = [str(program), '-c', 'sleep 120; :', *args]
+        return [str(program), '-c', script, *args]
+
+    def pane(self, name, *args, cwd=None, **client):
+        """A pane whose process is called `name` (see `client`), in `cwd` if given."""
+        command = self.client(name, *args, **client)
         where = ['-c', str(cwd)] if cwd else []
         if not self.started:
             self.tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'test', *where, *command)
@@ -129,6 +172,32 @@ class HerdrBridgeTests(unittest.TestCase):
                 return pane
             time.sleep(0.1)
         self.fail(f'pane never showed {name}')
+
+    def remote_client(self, target, session=None):
+        """What `client` takes to run `herdr --remote`, and under it the ssh that
+        herdr keeps open to the other machine, with the command line it gives it.
+        """
+        named = ['--session', session] if session else []
+        bridge = shlex.join([str(self.far_cli), *named, 'remote-client-bridge'])
+        ssh = self.client(
+            'ssh', '-C', '-F', str(self.dir / 'ssh-config'), '-S', str(self.master),
+            '-o', 'ControlMaster=auto', '-o', 'ControlPersist=600', '-T', target,
+            f"printf '\\n%s\\n' 'herdr-remote-output-ready:1'\nexec {bridge}")
+        return ['herdr', '--remote', target, *named], f'{shlex.join(ssh)} & wait; :'
+
+    def remote_pane(self, target, session=None):
+        """A pane attached to `target`, whose herdr answers from <target>/<session>.json."""
+        (self.stub / target).mkdir()
+        self.master.touch()
+        args, script = self.remote_client(target, session)
+        return self.pane(*args, script=script)
+
+    def respawn(self, pane, command):
+        """Replace what runs in `pane` and wait until tmux shows it."""
+        self.tmux('respawn-pane', '-k', '-t', pane, *command)
+        name = Path(command[0]).name
+        self.assertTrue(self.wait_for(
+            lambda: self.option(pane, 'pane_current_command') == name))
 
     def agents(self, session, *statuses, title='claude'):
         """What `herdr agent list` prints for `session`, compact like herdr's."""
@@ -261,12 +330,6 @@ class HerdrBridgeTests(unittest.TestCase):
         self.assertEqual(self.option(attached, '@cc_state'), 'idle')
         self.assertEqual(self.option(named, '@herdr_session'), 'beta')
 
-    def test_a_remote_client_is_left_alone(self):
-        pane = self.pane('herdr', '--remote', 'somehost')
-        self.agents('default', 'blocked')
-        self.bridge_pass()
-        self.assertEqual(self.option(pane, '@cc_state'), '')
-
     def test_an_unreachable_server_leaves_the_tab_as_it_was(self):
         pane = self.pane('herdr')
         self.agents('default', 'blocked')
@@ -290,6 +353,87 @@ class HerdrBridgeTests(unittest.TestCase):
         self.agents('default', 'blocked')
         self.bridge_pass()
         self.assertEqual(self.option(pane, '@cc_state'), 'idle')
+
+    # --- a client attached to another machine (--remote) -------------------------
+
+    def test_a_remote_client_shows_the_agents_on_its_machine(self):
+        pane = self.remote_pane('me@box')
+        self.agents('default', 'idle')
+        self.agents('me@box/default', 'working', 'blocked')
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), 'blocked')
+        self.assertIn(BLOCK_RED, self.option(pane, '@cc_icon'))
+
+    def test_a_question_on_another_machine_turns_the_tab_red(self):
+        pane = self.remote_pane('me@box')
+        self.listing('me@box/default', self.asked('done'))
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), 'blocked')
+
+    def test_a_remote_client_follows_its_own_session(self):
+        pane = self.remote_pane('me@box', session='beta')
+        self.agents('me@box/default', 'blocked')
+        self.agents('me@box/beta', 'working')
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), 'working')
+
+    def test_a_session_name_is_not_mistaken_for_the_command(self):
+        pane = self.remote_pane('me@box', session='my exec x')
+        self.agents('me@box/my exec x', 'working')
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), 'working')
+
+    def test_each_remote_client_follows_its_own_machine(self):
+        box, den = self.remote_pane('me@box'), self.remote_pane('me@den')
+        self.agents('me@box/default', 'blocked')
+        self.agents('me@den/default', 'working')
+        self.bridge_pass()
+        self.assertEqual(self.option(box, '@cc_state'), 'blocked')
+        self.assertEqual(self.option(den, '@cc_state'), 'working')
+
+    def test_a_remote_client_with_no_connection_is_left_alone(self):
+        pane = self.pane('herdr', '--remote', 'somehost')
+        self.agents('default', 'blocked')
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), '')
+
+    def test_a_machine_is_not_connected_to_without_herdr_s_connection(self):
+        self.remote_pane('me@box')
+        self.agents('me@box/default', 'blocked')
+        self.master.unlink()
+        self.bridge_pass()
+        self.assertFalse((self.stub / 'connections').exists())
+
+    def test_a_connection_closing_under_a_query_is_not_replaced_by_a_login(self):
+        self.remote_pane('me@box')
+        self.agents('me@box/default', 'blocked')
+        (self.stub / 'me@box/closing').touch()
+        self.bridge_pass()
+        self.assertTrue((self.stub / 'connections').exists(), 'the query never ran')
+        self.assertFalse((self.stub / 'logins').exists())
+
+    def test_a_machine_that_never_answers_does_not_hold_up_other_tabs(self):
+        # The remote pane comes first, so a pass that waited on it would paint
+        # the local one only after giving up.
+        self.remote_pane('me@box')
+        (self.stub / 'me@box/hang').touch()
+        local = self.pane('herdr')
+        self.agents('default', 'blocked')
+        bridge = subprocess.Popen(['bash', str(BRIDGE), '--once'], env=self.env(),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(bridge.wait)
+        self.assertTrue(self.wait_for(lambda: self.option(local, '@cc_state') == 'blocked', 1.5),
+                        'the local tab waited on the other machine')
+        bridge.wait(timeout=10)   # and the pass gives up on it in the end
+
+    def test_a_pane_a_remote_client_has_left_is_cleared(self):
+        pane = self.remote_pane('me@box')
+        self.agents('me@box/default', 'blocked')
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), 'blocked')
+        self.respawn(pane, self.client('fish'))
+        self.bridge_pass()
+        self.assertEqual(self.option(pane, '@cc_state'), '')
 
     # --- herdr's tab names ------------------------------------------------------
 
@@ -517,6 +661,73 @@ class HerdrBridgeTests(unittest.TestCase):
         self.agents('default', 'working')
         self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'working'),
                         'the fresh loop does not paint')
+
+    def test_the_loop_keeps_the_tab_of_a_machine_that_misses_once(self):
+        pane = self.remote_pane('me@box')
+        self.agents('me@box/default', 'blocked')
+        self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'blocked'))
+        miss = self.stub / 'me@box/miss'
+        miss.touch()
+        self.assertTrue(self.wait_for(lambda: not miss.exists()), 'never asked again')
+        self.assertFalse(self.wait_for(lambda: self.option(pane, '@cc_state') != 'blocked', 3),
+                         'one miss cleared the tab')
+
+    def test_the_loop_clears_the_tab_of_a_machine_that_stays_away(self):
+        pane = self.remote_pane('me@box')
+        self.agents('me@box/default', 'working')
+        self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'working'))
+        self.server_down('me@box/default')
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'idle', 15),
+                        'the spinner was left running')
+        self.agents('me@box/default', 'blocked')
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'blocked', 20),
+                        'the tab did not come back with the machine')
+
+    def test_a_client_started_after_a_lost_one_is_asked_at_once(self):
+        # Not after the wait the lost connection before it had earned.
+        pane = self.remote_pane('me@box')
+        self.agents('me@box/default', 'working')
+        self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'working'))
+        self.server_down('me@box/default')
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'idle', 15))
+        self.agents('me@box/default', 'blocked')
+        args, script = self.remote_client('me@box')
+        self.respawn(pane, self.client(*args, script=script))
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'blocked', 4),
+                        'the new client waited for the old one')
+
+    def test_an_answer_that_comes_after_the_client_left_is_cleared(self):
+        pane = self.remote_pane('me@box')
+        self.agents('me@box/default', 'working')
+        self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == 'working'))
+        (self.stub / 'me@box/slow').touch()
+        self.assertTrue(self.wait_for((self.stub / 'me@box/slow-started').exists))
+        self.agents('me@box/default', 'blocked')   # what that query will find
+        self.respawn(pane, self.client('fish'))
+        time.sleep(2.5)   # cleared, then painted by the late answer
+        # With no herdr pane left the loop looks only every five seconds.
+        self.assertTrue(self.wait_for(lambda: self.option(pane, '@cc_state') == '', 8),
+                        'the late answer stayed on the tab')
+
+    def test_the_loop_hands_over_while_a_machine_is_not_answering(self):
+        # A query still waiting on the machine must not hold the loop's lock,
+        # or the fresh loop takes it for a live one and exits.
+        self.remote_pane('me@box')
+        (self.stub / 'me@box/hang').touch()
+        local = self.pane('herdr')
+        self.agents('default', 'blocked')
+        script = self.start_loop()
+        self.assertTrue(self.wait_for(lambda: self.option(local, '@cc_state') == 'blocked'))
+        mtime = script.stat().st_mtime + 10
+        os.utime(script, (mtime, mtime))
+        time.sleep(4)   # the old loop has handed over, and its query has given up
+        self.agents('default', 'working')
+        self.assertTrue(self.wait_for(lambda: self.option(local, '@cc_state') == 'working'),
+                        'no loop is left')
 
     # --- a tmux split from a herdr pane (--split) -----------------------------------
 

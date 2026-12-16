@@ -21,6 +21,12 @@
 # so Claude's hooks report one as the pane token $asked (see `asked`). herdr's
 # own sidebar still marks which agents are done.
 #
+# A pane attached to another machine (`herdr --remote`) follows the agents
+# there by the same rules. Its herdr is asked over the ssh connection the
+# client already holds open (see remote_client), in the background, so a
+# machine that is slow or asleep holds up no other tab. Only the tmux tab
+# follows it: herdr's tabs there are named by this script running there.
+#
 # On the same pass, each herdr tab with an agent in it is renamed after the
 # first agent there that has a name -- the name herdr's sidebar shows for it:
 #
@@ -81,6 +87,11 @@ readonly STATUS="${SELF%/*}/../../config/.claude/hooks/tmux-status.sh"
 readonly LOCK="${XDG_RUNTIME_DIR:-/tmp}/tmux-herdr-status.lock"
 readonly TICK=1   # seconds between passes while a pane is running herdr
 readonly IDLE=5   # ... and while none is
+# Another machine (herdr --remote) gets PATIENCE seconds to answer. After LOST
+# misses in a row its tab goes plain, so no spinner outlives the connection, and
+# it is asked only every RETRY seconds: each query a dead connection swallows is
+# delivered if it comes back.
+readonly PATIENCE=2 LOST=3 RETRY=10
 # Who reported a Codex or Claude pane's $session, as herdr records it.
 readonly TOKEN_SOURCE=dotfiles:herdr-status
 
@@ -141,24 +152,25 @@ hd() {
 # argument to an element. Linux reads both from /proc. macOS has no /proc, and
 # there ps answers instead: it joins the arguments with spaces, so one with a
 # space in it reads as several.
-#   foreground_args <pid>    sets ARGS
+#   foreground_args <pid>    sets ARGS, and FG to the process
 foreground_args() {
-    local stat fg
+    local stat
     local -a fields
     ARGS=()
+    FG=''
     if (( HAVE_PROC )); then
         { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
         # tpgid, the terminal's foreground process group, is field 8. Count
         # from after the comm field: it is parenthesised and may hold spaces.
         read -r -a fields <<<"${stat##*) }"
-        fg="${fields[5]:-}"
-        [[ "$fg" =~ ^[1-9][0-9]*$ ]] || return 1
-        { mapfile -d '' -t ARGS <"/proc/$fg/cmdline"; } 2>/dev/null || return 1
+        FG="${fields[5]:-}"
+        [[ "$FG" =~ ^[1-9][0-9]*$ ]] || return 1
+        { mapfile -d '' -t ARGS <"/proc/$FG/cmdline"; } 2>/dev/null || return 1
     else
-        fg="$(ps -o tpgid= -p "$1" 2>/dev/null)" || return 1
-        fg="${fg//[[:space:]]/}"
-        [[ "$fg" =~ ^[1-9][0-9]*$ ]] || return 1
-        read -r -a ARGS <<<"$(ps -ww -o command= -p "$fg" 2>/dev/null)"
+        FG="$(ps -o tpgid= -p "$1" 2>/dev/null)" || return 1
+        FG="${FG//[[:space:]]/}"
+        [[ "$FG" =~ ^[1-9][0-9]*$ ]] || return 1
+        read -r -a ARGS <<<"$(ps -ww -o command= -p "$FG" 2>/dev/null)"
     fi
     (( ${#ARGS[@]} ))
 }
@@ -166,18 +178,21 @@ foreground_args() {
 # The herdr session the client in a pane shows, from the command line of the
 # pane's foreground process: `herdr`, `herdr --session NAME`, or
 # `herdr session attach NAME`. Fails for a client attached to another machine
-# (--remote, --machine), which has no local server to ask. Sets SESSION.
+# (--remote, --machine), which has no local server to ask. Sets SESSION, and
+# REMOTE when the client is a --remote one.
 #   client_session <pane_pid>
 client_session() {
     local i
     SESSION=''
+    REMOTE=0
     foreground_args "$1" || return 1
     SESSION=default
     for (( i = 1; i < ${#ARGS[@]}; i++ )); do
         case "${ARGS[i]}" in
             --session)   SESSION="${ARGS[i + 1]:-}"; i=$(( i + 1 )) ;;
             --session=*) SESSION="${ARGS[i]#--session=}" ;;
-            --remote|--remote=*|--machine|--machine=*) SESSION=''; return 1 ;;
+            --remote|--remote=*) SESSION=''; REMOTE=1; return 1 ;;
+            --machine|--machine=*) SESSION=''; return 1 ;;
             session)
                 if [[ "${ARGS[i + 1]:-}" == attach ]]; then
                     SESSION="${ARGS[i + 2]:-}"
@@ -189,6 +204,41 @@ client_session() {
     [[ -n "$SESSION" ]]
 }
 
+# How to ask the herdr a --remote client is attached to, from the command line
+# of the ssh that client (FG) keeps running:
+#
+#   ssh -C -F CONFIG -S SOCKET ... -T TARGET "...exec HERDR [--session NAME] remote-client-bridge"
+#
+# herdr documents none of this, so anything else fails, and the tab stays plain.
+# HERDR is quoted for the remote shell already and is sent back there as it is.
+# Its exec starts a line, and macOS's ps spells the line break \012.
+#
+# Sets ASK, the ssh command. It is only to ride on herdr's connection, and
+# without one ssh would make its own, so this fails where there is none. Should
+# it close before ASK runs, ssh has no way to authenticate, and so neither logs
+# in nor prompts.
+remote_client() {
+    local child line
+    local -a args
+    local re=' -F ([^ ]+) -S ([^ ]+) .*-T ([^ ]+) .*('$'\n''|\\012)exec (.+) remote-client-bridge'
+    while read -r child; do
+        if (( HAVE_PROC )); then
+            { mapfile -d '' -t args <"/proc/$child/cmdline"; } 2>/dev/null || continue
+            line="${args[*]}"
+        else
+            line="$(ps -ww -o command= -p "$child" 2>/dev/null)" || continue
+        fi
+        [[ "$line" =~ $re ]] || continue
+        ASK=(ssh -n -T -F "${BASH_REMATCH[1]}" -S "${BASH_REMATCH[2]}"
+            -o PreferredAuthentications=none
+            "${BASH_REMATCH[3]}" "${BASH_REMATCH[5]} agent list")
+        timeout "$PATIENCE" ssh -F "${BASH_REMATCH[1]}" -S "${BASH_REMATCH[2]}" \
+            -O check "${BASH_REMATCH[3]}" >/dev/null 2>&1
+        return
+    done < <(pgrep -P "$FG" 2>/dev/null)
+    return 1
+}
+
 # Whether any Claude agent's turn ended on a question asked in prose (ASKING),
 # which herdr itself sees as plain `done`. jq runs only when some agent
 # carries the $asked token at all.
@@ -198,17 +248,14 @@ asked() {
     jq -e "any(.result.agents[]?; $ASKING)" <<<"$AGENTS" >/dev/null 2>&1
 }
 
-# The most urgent state among a session's agents. Sets STATE, and AGENTS to
-# the agent list for name_tabs. Fails when the session's server cannot be
-# asked, so a hiccup leaves the tab as it was instead of flashing it plain.
+# The most urgent state among the agents in AGENTS. Sets STATE. Fails when
+# AGENTS is not an agent list.
 #
 # Substring tests rather than jq, as tmux-status.sh does for PreToolUse: herdr
 # prints compact JSON, and inside a string value every quote is backslashed,
 # so a terminal title cannot spell an unescaped "agent_status":"blocked".
-#   query <session>
-query() {
+judge() {
     STATE=''
-    AGENTS="$(hd "$1" agent list 2>/dev/null)" || return 1
     [[ "$AGENTS" == *'"type":"agent_list"'* ]] || return 1
     if [[ "$AGENTS" == *'"agent_status":"blocked"'* ]] || asked; then
         STATE=blocked
@@ -217,6 +264,14 @@ query() {
     else
         STATE=idle
     fi
+}
+
+# Asks a session for its agents. Sets STATE, and AGENTS to the agent list for
+# name_tabs. Fails when the session's server cannot be asked, so a hiccup
+# leaves the tab as it was instead of flashing it plain.
+#   query <session>
+query() {
+    AGENTS="$(hd "$1" agent list 2>/dev/null)" && judge
 }
 
 # Renames a session's tabs after their agents, and reports Codex and Claude
@@ -257,6 +312,56 @@ paint() {
     TMUX_PANE="$1" bash "$STATUS" "$2" </dev/null >/dev/null 2>&1
 }
 
+# Puts STATE on a pane, and records whose it is. Compared against the pane
+# rather than remembered here, so a pane something else cleared is repainted on
+# the next pass.
+#
+# Recorded again with every change, and after it: herdr can quit, and a pass
+# clear the pane, while another machine is being asked. The record is what lets
+# the next pass find the pane and clear the late answer.
+#   show <pane> <its @cc_state> <its @herdr_session> <session>
+show() {
+    [[ "$2" != "$STATE" || "$3" != "$4" ]] || return 0
+    [[ "$2" == "$STATE" ]] || paint "$1" "$STATE"
+    tmux set-option -p -t "$1" @herdr_session "$4" 2>/dev/null
+}
+
+# Asks the machine the --remote client FG is attached to, and shows the answer.
+#   ask_remote <pane> <its @cc_state> <its @herdr_session>
+ask_remote() {
+    local -a ASK
+    remote_client || return 1
+    AGENTS="$(timeout "$PATIENCE" "${ASK[@]}" 2>/dev/null)" && judge || return 1
+    show "$1" "$2" "$3" remote
+}
+
+# Keeps one ask_remote at a time going for a pane whose client is FG, counting
+# the ones that got no answer. Kept by client rather than by pane, so one
+# started where another was lost does not inherit its wait.
+#   follow_remote <pane> <its @cc_state> <its @herdr_session>
+declare -A JOBS=() MISSES=() NEXT=()
+follow_remote() {
+    local pane="$1" state="$2" job="${JOBS[$FG]:-}"
+    if [[ -n "$job" ]]; then
+        kill -0 "$job" 2>/dev/null && return 0
+        if wait "$job"; then
+            MISSES[$FG]=0
+        else
+            MISSES[$FG]=$(( ${MISSES[$FG]:-0} + 1 ))
+        fi
+        JOBS[$FG]=''
+        if (( MISSES[$FG] >= LOST )); then
+            NEXT[$FG]=$(( SECONDS + RETRY ))
+            [[ "$state" != blocked && "$state" != working ]] || paint "$pane" idle
+        fi
+    fi
+    (( SECONDS >= ${NEXT[$FG]:-0} )) || return 0
+    # Without the loop's lock (fd 9): one still waiting when the loop hands over
+    # to a fresh copy would keep that copy from starting.
+    ask_remote "$@" 9>&- &
+    JOBS[$FG]=$!
+}
+
 # One look at every pane running herdr, plus every pane painted for herdr
 # before. Sets SEEN when a pane is running herdr. Fails once tmux is gone.
 pass() {
@@ -277,7 +382,10 @@ pass() {
             continue
         fi
         SEEN=1
-        client_session "$pid" || continue
+        if ! client_session "$pid"; then
+            (( ! REMOTE )) || follow_remote "$pane" "$state" "$owner"
+            continue
+        fi
 
         # Ask each session once per pass, however many panes show it.
         if [[ -z "${states[$SESSION]+x}" && -z "${unreachable[$SESSION]+x}" ]]; then
@@ -290,11 +398,8 @@ pass() {
         fi
         [[ -n "${states[$SESSION]+x}" ]] || continue
 
-        [[ "$owner" == "$SESSION" ]] ||
-            tmux set-option -p -t "$pane" @herdr_session "$SESSION" 2>/dev/null
-        # Compared against the pane rather than remembered here, so a pane
-        # something else cleared is repainted on the next pass.
-        [[ "$state" == "${states[$SESSION]}" ]] || paint "$pane" "${states[$SESSION]}"
+        STATE="${states[$SESSION]}"
+        show "$pane" "$state" "$owner" "$SESSION"
     done <<<"$panes"
     return 0
 }
@@ -408,7 +513,7 @@ command -v herdr >/dev/null 2>&1 || exit 0
 
 case "${1:-}" in
     --run)  run_loop ;;
-    --once) pass ;;
+    --once) pass; wait ;;   # for the machines asked in the background
     '')     detach "$SELF" --run ;;
 esac
 exit 0

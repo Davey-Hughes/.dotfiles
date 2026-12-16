@@ -353,6 +353,16 @@ or starts it, and herdr resumes its own agents.
 `python3 tests/test-herdr-tmux.py` checks it against a private tmux server and a
 stand-in herdr CLI.
 
+A window attached to another machine (`herdr --remote <target>`) follows the
+agents there by the same rules. The poller runs `herdr agent list` on that
+machine over the ssh connection the client already holds open, and never logs in
+by itself. A machine that stops answering goes plain after three misses and is
+then asked every ten seconds. herdr does not document how it runs that ssh, so
+the poller reads it off the process's command line: if a herdr update changes it,
+or `[remote].manage_ssh_config` is off, the tab stays plain. Red for a question
+in prose needs these Claude hooks on the other machine too. Splits and new
+windows from such a pane open in the tmux pane's own directory.
+
 On macOS, which has no `/proc`, the poller asks `ps` which herdr session each
 client shows. There the poller and the spinner both need `flock` from Homebrew,
 which `os/macos/homebrew/Brewfile` installs.
