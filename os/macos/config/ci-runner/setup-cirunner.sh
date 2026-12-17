@@ -22,7 +22,7 @@ CI_CONFIG="$CI_HOME/.config/forgejo-runner/config.yml"
 # declares a connection, so setup moves an old one into the connection.
 RUNNER_FILE="$CI_HOME/.local/share/forgejo-runner/.runner"
 FORGE_URL=https://forge.daveynet.xyz/
-RUNNER_NAME=macos-davids-mbp
+RUNNER_NAME=macos-mbp-m2max
 # The runner's token, which config.yml names through token_url.
 TOKEN_FILE="$CI_HOME/.local/share/forgejo-runner/token"
 UUID_PLACEHOLDER=00000000-0000-0000-0000-000000000000

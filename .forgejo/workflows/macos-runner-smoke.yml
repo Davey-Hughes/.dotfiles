@@ -1,4 +1,4 @@
-# Health check for the macOS runner (macos-davids-mbp). Run it by hand from the
+# Health check for the macOS runner (macos-mbp-m2max). Run it by hand from the
 # forge (Actions -> macos-runner-smoke -> Run workflow) after anything that
 # touches the runner, its sandbox profile, the pf rule, the cirunner account or
 # Homebrew.

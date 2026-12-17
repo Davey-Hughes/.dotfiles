@@ -1091,7 +1091,7 @@ RH="$T/rhome"; mkdir -p "$RH"
 U1=0123abcd-0000-4000-8000-00000000abcd; TK1=Tok3nValue9
 U2=89abcdef-1111-4222-8333-444455556666; TK2=T0kenTwo
 reset_rh() { rm -f "$RH/.runner" "$RH/token" "$RH/config.yml" "$T/uuid"; : > "$T/calls"; }
-runner_json() { printf '{"WARNING":"w","id":7,"uuid":"%s","name":"macos-davids-mbp","token":"%s","address":"https://forge.daveynet.xyz/","labels":["macos:host"]}\n' "$U1" "$TK1" > "$RH/.runner"; }
+runner_json() { printf '{"WARNING":"w","id":7,"uuid":"%s","name":"macos-mbp-m2max","token":"%s","address":"https://forge.daveynet.xyz/","labels":["macos:host"]}\n' "$U1" "$TK1" > "$RH/.runner"; }
 config_uuid() { printf 'server:\n  connections:\n    forge:\n      url: https://forge.daveynet.xyz/\n      uuid: %s\n' "$1" > "$RH/config.yml"; }
 conn() { sh_run 'CI_HOME="$RH"; RUNNER_FILE="$RH/.runner"; TOKEN_FILE="$RH/token"; CI_CONFIG="$RH/config.yml"; PLUTIL="$T/bin/plutil-json"; connect && echo "$RUNNER_UUID" > "$T/uuid"'; }
 mode() { ls -l "$1" 2> /dev/null | cut -c1-10; }
@@ -1122,10 +1122,11 @@ reset_rh; printf '%s\n' "$TK1" > "$RH/token"; config_uuid 'x; rm'; conn < /dev/n
   && ok "setup: a malformed uuid in config.yml is not reused; it asks instead" \
   || { fail "setup: a malformed uuid in config.yml is not reused; it asks instead"; note "rc $rc; $(head -3 "$T/setup.out")"; }
 
+RN=$(sed -n 's/^RUNNER_NAME=//p' "$SETUP")
 reset_rh; conn <<< "$U2
 $TK2"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(cat "$T/uuid" 2> /dev/null)" = "$U2" ] && [ "$(cat "$RH/token" 2> /dev/null)" = "$TK2" ] && [ "$(mode "$RH/token")" = "-rw-------" ] \
-  && grep -qF 'https://forge.daveynet.xyz/admin/actions/runners' "$T/setup.out" && grep -qF 'macos-davids-mbp' "$T/setup.out" \
+  && grep -qF 'https://forge.daveynet.xyz/admin/actions/runners' "$T/setup.out" && [ -n "$RN" ] && grep -qF "name it $RN," "$T/setup.out" \
   && ok "setup: with nothing, connect asks for the uuid and token and saves the token" \
   || { fail "setup: with nothing, connect asks for the uuid and token and saves the token"; note "rc $rc; $(head -4 "$T/setup.out")"; }
 ! grep -qF "$TK2" "$T/setup.out" && ok "setup: does not echo the token it is given" || fail "setup: does not echo the token it is given"

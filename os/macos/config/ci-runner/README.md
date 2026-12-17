@@ -1,6 +1,6 @@
 # ci-runner: the Forgejo Actions runner on this Mac
 
-The forge's third runner and its only macOS one, `macos-davids-mbp` (label
+The forge's third runner and its only macOS one, `macos-mbp-m2max` (label
 `macos:host`). It runs the macOS jobs of subcheck, tapback and daveyutils
 (`runs-on: macos`), which used to run on GitHub, where a red result never
 reached the forge pull request. Those jobs are required checks, so a pull
@@ -461,7 +461,7 @@ installs nothing; the tests use it.
    `forgejo-runner` and `rustup`.
 2. In the forge, open Site administration > Actions > Runners
    (<https://forge.daveynet.xyz/admin/actions/runners>), choose Create new
-   runner, and name it `macos-davids-mbp`. Keep the page open: it shows the
+   runner, and name it `macos-mbp-m2max`. Keep the page open: it shows the
    runner's UUID and token.
 3. Run `sudo ~/.config/ci-runner/setup-cirunner.sh`. It asks for a password
    for the new `cirunner` account; keep it in the password manager. Then it
@@ -494,8 +494,13 @@ And it disables, for `cirunner`'s session, every agent in
 `/Library/LaunchAgents`, unloading any that is loaded: rerun it after
 installing an app that adds one there.
 
-To connect it again, under a new name for instance, delete the runner in the
-forge's site administration, create a new one as in step 2, delete the token
-file with
+To rename the runner, edit it in the forge's site administration and leave
+the option to regenerate its token off. The connection does not use the name,
+so it stays, and nothing here needs a rerun. Then change the name in this
+file, in `RUNNER_NAME` in `setup-cirunner.sh`, which a rebuild tells you to
+type, and in the comment at the top of the smoke workflow.
+
+To connect it again, delete the runner in the forge's site administration,
+create a new one as in step 2, delete the token file with
 `cd / && sudo -u cirunner rm /Users/cirunner/.local/share/forgejo-runner/token`,
 and rerun the script. With no token file it asks for a UUID and token again.
