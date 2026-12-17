@@ -1,0 +1,1 @@
+../../../../codex/skills/herdr/SKILL.md

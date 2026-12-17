@@ -68,6 +68,7 @@ config/codex/hooks/*
 config/codex/skills/*
 !config/codex/skills/i-have-adhd
 !config/codex/skills/prep-pr/
+!config/codex/skills/herdr/
 !config/codex/themes/
 config/codex/themes/*
 !config/codex/themes/tokyonight-moon.tmTheme

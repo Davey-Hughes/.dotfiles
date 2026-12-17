@@ -250,6 +250,18 @@ renderer and the save hook against a fake tmux.
 its sockets, logs and session state, so only that file and
 `config/herdr/agent-detection/` are tracked.
 
+### Agent skill
+
+`config/codex/skills/herdr/SKILL.md` teaches an agent to start, prompt and read
+other agents through herdr. Claude Code, OpenCode and Antigravity link to that
+copy, as they do for `prep-pr`. It is the unmodified output of `herdr --skill`,
+which matches the installed version, so refresh it from the repo root after a
+herdr update (`tee`, because zsh's `noclobber` stops `>` from overwriting):
+
+```bash
+herdr --skill | tee config/codex/skills/herdr/SKILL.md >/dev/null
+```
+
 ### Background agents
 
 herdr decides whether a Claude agent is working by reading its screen. Its own

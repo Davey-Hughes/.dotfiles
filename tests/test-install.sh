@@ -184,6 +184,11 @@ resolves_into_repo "$FAKE/.config/opencode/plugins/tmux-status/tui.ts" "config/o
 # One prep-pr skill, shared by every harness.
 resolves_into_repo "$FAKE/.config/opencode/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
 resolves_into_repo "$FAKE/.config/.claude/skills/prep-pr/SKILL.md" "config/codex/skills/prep-pr/SKILL.md"
+# One herdr skill, shared the same way.
+resolves_into_repo "$FAKE/.config/codex/skills/herdr/SKILL.md" "config/codex/skills/herdr/SKILL.md"
+resolves_into_repo "$FAKE/.config/.claude/skills/herdr/SKILL.md" "config/codex/skills/herdr/SKILL.md"
+resolves_into_repo "$FAKE/.config/opencode/skills/herdr/SKILL.md" "config/codex/skills/herdr/SKILL.md"
+resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/herdr/SKILL.md" "config/codex/skills/herdr/SKILL.md"
 # OpenClaw needs SKILL.md inside its skill directory, so the directory links.
 resolves_into_repo "$FAKE/.config/openclaw/skills/prep-pr" "config/codex/skills/prep-pr"
 resolves_into_repo "$FAKE/.tmux/resurrect-opencode.sh" "home/.tmux/resurrect-opencode.sh"

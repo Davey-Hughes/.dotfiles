@@ -30,7 +30,7 @@ cd_repo_root
 codex_allow=" AGENTS.md skills themes hooks.json hooks herdr-agent-state.sh "
 codex_hooks_allow=" destructive-guard.py destructive-guard.sh tmux-status.sh tmux-session.py "
 codex_themes_allow=" tokyonight-moon.tmTheme "
-codex_skills_allow=" i-have-adhd prep-pr "
+codex_skills_allow=" i-have-adhd prep-pr herdr "
 openclaw_allow=" skills.json5 skills tmux-status "
 opencode_allow=" AGENTS.md opencode.json opencode.jsonc subagents.md agents commands skills plugins themes herdr-tui-session.js "
 opencode_plugins_allow=" tmux-status herdr-session "
