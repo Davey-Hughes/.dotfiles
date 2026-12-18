@@ -62,6 +62,7 @@ log:
 runner:
   file: $CI_HOME/.local/share/forgejo-runner/.runner
   capacity: 1
+  env_file: ""
   envs:
     PATH: $JOB_PATH
     GIT_CONFIG_NOSYSTEM: "1"
@@ -249,6 +250,9 @@ render_sandbox_profile() {
 ; link, would steer that service's writes elsewhere. Links further down stay,
 ; since caches such as Homebrew's keep them.
 (deny file-write-create (require-all (vnode-type SYMLINK) (regex #"^$home_re/Library/(Caches|Developer)/[^/]+\$")))
+; No writes to the runner's config, token or default env file, nor renames of
+; their parent directories: a job must not persist config or env changes.
+(deny file-write* (subpath "$CI_HOME/.config/forgejo-runner") (subpath "$CI_HOME/.local/share/forgejo-runner") (literal "$CI_HOME/.config") (literal "$CI_HOME/.local") (literal "$CI_HOME/.local/share") (literal "$CI_HOME/.env"))
 ; No cron or at jobs: cron and atrun would run them outside the sandbox.
 (deny file-write* (subpath "/private/var/at"))
 ; No Apple Events: they can make another app start a process outside the sandbox.
@@ -259,9 +263,10 @@ render_sandbox_profile() {
 ; job's agents where launchd loads them. Images still attach under /Volumes.
 (deny file-mount)
 ; No home-folder package installs (installd.user writes the payload and runs
-; the package's scripts outside the sandbox) and no iOS simulator
-; (CoreSimulatorService starts the simulator's processes outside it).
-(deny mach-lookup (global-name "com.apple.installd.user") (global-name "com.apple.CoreSimulator.CoreSimulatorService"))
+; the package's scripts outside the sandbox), no iOS simulator
+; (CoreSimulatorService starts the simulator's processes outside it) and no
+; CoreDeviceService (which can start CoreSimulatorService outside it).
+(deny mach-lookup (global-name "com.apple.installd.user") (global-name "com.apple.CoreSimulator.CoreSimulatorService") (global-name "com.apple.CoreDevice.CoreDeviceService"))
 EOF
 }
 
@@ -275,13 +280,15 @@ render_pf_rules() {
 # replies of cirunner's own servers, such as the cache proxy. pf finds a
 # packet's user by looking up its socket, and for some retransmitted SYNs that
 # lookup fails; the user unknown rule blocks those SYNs, whoever sent them.
-# The last rule keeps the cache ports, which runner 13 binds on every
-# interface, off the network.
+# The last two rules keep the cache ports, which runner 13 binds on every
+# interface, off the network, and block cirunner from reaching LAN, Tailscale
+# and link-local peers over IPv4 (the forge resolves to public Cloudflare IPs).
 pass out quick on lo0 proto tcp from any to any port { $CACHE_PORT $CACHE_PROXY_PORT } user cirunner
 block return out quick on lo0 proto tcp from any to any flags S/SA user cirunner
 block return out quick on lo0 proto tcp from any to any flags S/SA user unknown
 block return out quick on lo0 proto udp from any to any user cirunner
 block return in quick on ! lo0 proto tcp from any to any port { $CACHE_PORT $CACHE_PROXY_PORT }
+block return out quick on ! lo0 inet from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 } user cirunner
 EOF
 }
 

@@ -11,14 +11,20 @@
 #      and unloaded: drained as ci-runner stop does (a job that started after
 #      the busy check finishes first), booted out so launchd cannot start it
 #      during the delete, then loaded again from its LaunchAgent plist.
-#   3. Cargo's download cache (registry cache + src) once it passes its limit.
-#   4. The three agents' logs in LOG_DIR, once one passes LOG_LIMIT_KB: copied
+#   3. Cargo's download cache (registry cache + src, git checkouts + db) once
+#      it passes its limit.
+#   4. Non-stable rustup toolchains once RUSTUP_TOOLCHAINS_DIR passes its limit.
+#   5. Stale Xcode DerivedData dirs, build temp debris under USER_TEMP_DIR
+#      (not touched for 2 days), and CLANG_CACHE_DIR once it passes its limit.
+#   6. The three agents' logs in LOG_DIR, once one passes LOG_LIMIT_KB: copied
 #      to <log>.1, then emptied in place. This one runs even while a job does.
 #
 # Everything else that deletes waits for a gap between jobs ("busy" is what
 # ci-awake means: the runner has a child process). Env overrides: ACTCACHE_DIR,
 # STATE_FILE, ACTCACHE_LIMIT_MB, WAIT_MAX_SEC, POLL_SEC, WORKDIR_PARENT,
-# CARGO_LIMIT_MB, LOG_DIR, LOG_LIMIT_KB, DRY_RUN, DRAIN_MAX_SEC, DRAIN_POLL_SEC.
+# CARGO_LIMIT_MB, RUSTUP_TOOLCHAINS_DIR, RUSTUP_LIMIT_MB, DERIVED_DATA_DIR,
+# USER_TEMP_DIR, CLANG_CACHE_DIR, CLANG_LIMIT_MB, LOG_DIR, LOG_LIMIT_KB,
+# DRY_RUN, DRAIN_MAX_SEC, DRAIN_POLL_SEC.
 
 set -u
 
@@ -29,6 +35,16 @@ WAIT_MAX_SEC=${WAIT_MAX_SEC:-900}
 POLL_SEC=${POLL_SEC:-30}
 WORKDIR_PARENT=${WORKDIR_PARENT:-$HOME/.cache/act}
 CARGO_LIMIT_MB=${CARGO_LIMIT_MB:-5120}
+RUSTUP_TOOLCHAINS_DIR=${RUSTUP_TOOLCHAINS_DIR:-$HOME/.rustup/toolchains}
+RUSTUP_TOOLCHAINS_DIR=${RUSTUP_TOOLCHAINS_DIR%/}
+RUSTUP_LIMIT_MB=${RUSTUP_LIMIT_MB:-2048}
+DERIVED_DATA_DIR=${DERIVED_DATA_DIR:-$HOME/Library/Developer/Xcode/DerivedData}
+DERIVED_DATA_DIR=${DERIVED_DATA_DIR%/}
+USER_TEMP_DIR=${USER_TEMP_DIR-$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null || true)}
+USER_TEMP_DIR=${USER_TEMP_DIR%/}
+CLANG_CACHE_DIR=${CLANG_CACHE_DIR-$(_c=$(getconf DARWIN_USER_CACHE_DIR 2> /dev/null || true); [ -n "$_c" ] && printf '%s/clang' "${_c%/}")}
+CLANG_CACHE_DIR=${CLANG_CACHE_DIR%/}
+CLANG_LIMIT_MB=${CLANG_LIMIT_MB:-1024}
 LOG_DIR=${LOG_DIR:-$HOME/Library/Logs}
 LOG_LIMIT_KB=${LOG_LIMIT_KB:-10240}
 DRY_RUN=${DRY_RUN:-0}
@@ -197,20 +213,134 @@ else
   fi
 fi
 
-# 3. cargo download cache
-cargo_mb=$(mb "$HOME/.cargo/registry/cache" "$HOME/.cargo/registry/src")
-if [ "$cargo_mb" -gt "$CARGO_LIMIT_MB" ]; then
-  if busy; then
-    say "cargo: ${cargo_mb} MB over the ${CARGO_LIMIT_MB} MB limit, runner busy, skipped"
-  elif [ "$DRY_RUN" = 1 ]; then
-    say "cargo: ${cargo_mb} MB over the limit; would clear registry cache and src"
-  else
-    rm -rf "${HOME:?}/.cargo/registry/cache" "${HOME:?}/.cargo/registry/src"
-    say "cargo: ${cargo_mb} MB over the limit; cleared registry cache and src"
+# 3. cargo download cache (registry + git). Refuse to follow intermediate links
+# a job could plant under ~/.cargo to steer rm -rf elsewhere.
+if [ ! -L "$HOME/.cargo" ] && [ -d "$HOME/.cargo" ]; then
+  cargo_targets=()
+  if [ ! -L "$HOME/.cargo/registry" ] && [ -d "$HOME/.cargo/registry" ]; then
+    cargo_targets+=("$HOME/.cargo/registry/cache" "$HOME/.cargo/registry/src")
+  fi
+  if [ ! -L "$HOME/.cargo/git" ] && [ -d "$HOME/.cargo/git" ]; then
+    cargo_targets+=("$HOME/.cargo/git/checkouts" "$HOME/.cargo/git/db")
+  fi
+  if [ "${#cargo_targets[@]}" -gt 0 ]; then
+    cargo_mb=$(mb "${cargo_targets[@]}")
+    if [ "$cargo_mb" -gt "$CARGO_LIMIT_MB" ]; then
+      if busy; then
+        say "cargo: ${cargo_mb} MB over the ${CARGO_LIMIT_MB} MB limit, runner busy, skipped"
+      elif [ "$DRY_RUN" = 1 ]; then
+        say "cargo: ${cargo_mb} MB over the limit; would clear registry cache, src, and git cache"
+      else
+        rm -rf "${cargo_targets[@]}"
+        say "cargo: ${cargo_mb} MB over the limit; cleared registry cache, src, and git cache"
+      fi
+    fi
   fi
 fi
 
-# 4. logs. launchd holds each one open for append (StandardOutPath), so a rename
+# 4. rustup toolchains. Keep stable-* (the default installed by setup); repos
+# pinned via rust-toolchain.toml reinstall their toolchain on demand. Refuse to
+# descend if a job replaced the rustup dir, toolchains dir, or update-hashes
+# dir with a link.
+rustup_dir=$(dirname "$RUSTUP_TOOLCHAINS_DIR")
+hash_dir="$rustup_dir/update-hashes"
+if [ ! -L "$rustup_dir" ] && [ ! -L "$RUSTUP_TOOLCHAINS_DIR" ] && [ -d "$RUSTUP_TOOLCHAINS_DIR" ]; then
+  rustup_mb=$(mb "$RUSTUP_TOOLCHAINS_DIR")
+  if [ "$rustup_mb" -gt "$RUSTUP_LIMIT_MB" ]; then
+    if busy; then
+      say "rustup: ${rustup_mb} MB over the ${RUSTUP_LIMIT_MB} MB limit, runner busy, skipped"
+    else
+      while IFS= read -r -d '' tc; do
+        base=${tc##*/}
+        if [ "$DRY_RUN" = 1 ]; then
+          say "rustup: would remove toolchain $base"
+        elif rm -rf "${tc:?}"; then
+          if [ ! -L "$hash_dir" ] && [ -d "$hash_dir" ]; then
+            rm -f "${hash_dir:?}/${base:?}"
+          fi
+          say "rustup: removed toolchain $base"
+        fi
+      done < <(find "${RUSTUP_TOOLCHAINS_DIR:?}" -mindepth 1 -maxdepth 1 ! -name 'stable-*' -print0)
+    fi
+  fi
+fi
+
+# 5. Xcode DerivedData, user temp build debris, and clang module cache.
+# Only descend into real directories so a link planted by a job cannot aim
+# find at another folder; temp subdirs log one count line rather than one per file.
+if [ ! -L "$DERIVED_DATA_DIR" ] && [ -d "$DERIVED_DATA_DIR" ]; then
+  if busy; then
+    say "derived data: runner busy, skipped"
+  else
+    while IFS= read -r -d '' dir; do
+      if [ "$DRY_RUN" = 1 ]; then
+        say "derived data: would remove stale dir $dir"
+      else
+        rm -rf "${dir:?}" && say "derived data: removed stale dir $dir"
+      fi
+    done < <(find "${DERIVED_DATA_DIR:?}" -mindepth 1 -maxdepth 1 -mtime +2 -print0)
+  fi
+fi
+
+if [ -n "$USER_TEMP_DIR" ] && [ ! -L "$USER_TEMP_DIR" ] && [ -d "$USER_TEMP_DIR" ]; then
+  if busy; then
+    say "temp: runner busy, skipped"
+  else
+    for sub in swift-generated-sources TemporaryItems; do
+      target="$USER_TEMP_DIR/$sub"
+      if [ -L "$target" ] || [ ! -d "$target" ]; then continue; fi
+      count=0
+      while IFS= read -r -d '' entry; do
+        if [ "$DRY_RUN" = 1 ]; then
+          count=$((count + 1))
+        elif rm -rf "${entry:?}"; then
+          count=$((count + 1))
+        fi
+      done < <(find "${target:?}" -mindepth 1 -maxdepth 1 -mtime +2 -print0)
+      if [ "$count" -gt 0 ]; then
+        if [ "$DRY_RUN" = 1 ]; then
+          say "temp: would remove $count stale entries from $target"
+        else
+          say "temp: removed $count stale entries from $target"
+        fi
+      fi
+    done
+    count=0
+    while IFS= read -r -d '' entry; do
+      if [ "$DRY_RUN" = 1 ]; then
+        count=$((count + 1))
+      elif rm -rf "${entry:?}"; then
+        count=$((count + 1))
+      fi
+    done < <(find "${USER_TEMP_DIR:?}" -mindepth 1 -maxdepth 1 -mtime +2 \
+      \( -name 'TemporaryDirectory.*' -o -name 'taiyaku-*' -o -name 'ibtoold-*' -o -name '*.lock' \) -print0)
+    if [ "$count" -gt 0 ]; then
+      if [ "$DRY_RUN" = 1 ]; then
+        say "temp: would remove $count stale build temp entries from $USER_TEMP_DIR"
+      else
+        say "temp: removed $count stale build temp entries from $USER_TEMP_DIR"
+      fi
+    fi
+  fi
+fi
+
+if [ -n "$CLANG_CACHE_DIR" ] && [ ! -L "$CLANG_CACHE_DIR" ] && [ -d "$CLANG_CACHE_DIR" ]; then
+  clang_mb=$(mb "$CLANG_CACHE_DIR")
+  if [ "$clang_mb" -gt "$CLANG_LIMIT_MB" ]; then
+    if busy; then
+      say "clang: ${clang_mb} MB over the ${CLANG_LIMIT_MB} MB limit, runner busy, skipped"
+    elif [ "$DRY_RUN" = 1 ]; then
+      say "clang: ${clang_mb} MB over the limit; would clear $CLANG_CACHE_DIR"
+    else
+      while IFS= read -r -d '' entry; do
+        rm -rf "${entry:?}"
+      done < <(find "${CLANG_CACHE_DIR:?}" -mindepth 1 -maxdepth 1 -print0)
+      say "clang: ${clang_mb} MB over the limit; cleared $CLANG_CACHE_DIR"
+    fi
+  fi
+fi
+
+# 6. logs. launchd holds each one open for append (StandardOutPath), so a rename
 # would leave the writer on the renamed file: copy, then truncate in place. That
 # is safe because the sandbox keeps jobs out of LOG_DIR; the copy goes through
 # put() all the same. Not root's newsyslog: root must never rotate files in a

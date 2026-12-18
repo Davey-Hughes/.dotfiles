@@ -85,8 +85,10 @@ password prompt.
 A job runs as `cirunner` inside the runner's sandbox
 ([below](#the-sandbox-and-pf)). It can:
 
-- use the network and the LAN over IPv4, but not IPv6, and not the Mac's own
-  addresses beyond the cache server;
+- use the public internet over IPv4, but not IPv6, not the Mac's own
+  addresses beyond the cache server, and not LAN, Tailscale or link-local IPv4
+  peers (pf blocks outbound RFC1918, `100.64.0.0/10` and `169.254.0.0/16` for
+  `cirunner`);
 - listen on the Mac's own addresses: the profile denies connecting, not
   binding. A process a job leaves running can hold a port one of davey's apps
   expects, such as adb's 5037 before adb starts;
@@ -96,11 +98,11 @@ A job runs as `cirunner` inside the runner's sandbox
 - read the world-readable parts of the disk, such as `/Users/Shared`,
   `/Applications` and `/opt/homebrew`;
 - read the runner's token file, with which it could impersonate the
-  runner, and edit its `config.yml`, which the runner reads when it next
-  starts: one job can change what later jobs get, such as their environment;
+  runner. It cannot edit `config.yml`, overwrite the token file or plant
+  `~/.env` (`env_file` is also disabled in `config.yml`);
 - reach the services in `cirunner`'s session. The profile shuts out the ones
   known to act outside the sandbox for a caller: mounts, home-folder package
-  installs and the iOS simulator ([below](#the-sandbox-and-pf)). launchd
+  installs, the iOS simulator and CoreDeviceService ([below](#the-sandbox-and-pf)). launchd
   refuses to create a job for a sandboxed caller, or to show it the
   environment (the smoke workflow checks that setting a variable fails too),
   and `launchctl debug` needs root. Third-party agents in
@@ -147,6 +149,10 @@ starts run inside that profile. The profile allows everything else and denies:
   Homebrew's keep links there), and a session service outside the sandbox
   that writes there follows them, writing its own data, never the job's, to
   another of `cirunner`'s folders;
+- writes to `~/.config/forgejo-runner`, `~/.local/share/forgejo-runner`,
+  `~/.env`, and renames of their parent folders (`~/.config`, `~/.local`,
+  `~/.local/share`), so a job cannot persist changes to `config.yml`, the token
+  or a default env file;
 - writes to the cron and at spools (`/private/var/at`), whose jobs also run
   outside it. `crontab` and `at` fail before they get there, being setuid
   ([above](#what-a-job-can-and-cannot-do)); the deny covers anything that
@@ -158,18 +164,19 @@ starts run inside that profile. The profile allows everything else and denies:
   them. Images still attach under `/Volumes`, so a job can build one;
 - the services that install a package into the home folder
   (`com.apple.installd.user`, which writes the payload and runs the
-  package's scripts) and run the iOS simulator
+  package's scripts), run the iOS simulator
   (`com.apple.CoreSimulator.CoreSimulatorService`, which starts the
-  simulator's processes), both outside the sandbox. No ported job needs
-  either; a job that does needs that line taken out.
+  simulator's processes), and `com.apple.CoreDevice.CoreDeviceService` (which
+  can start `CoreSimulatorService` outside the sandbox), all outside the
+  sandbox. No ported job needs any of them; a job that does needs that name
+  taken out.
 
 launchd already refuses to create a job for a sandboxed caller. The profile is
 owned by root, and so are `ci-awake` and `prune-ci-caches` in
 `/usr/local/libexec`, which run outside the sandbox from their own
-LaunchAgents, so a job cannot change those three files. The two scripts do
-work on paths a job can write: `ci-awake`'s pid file in `~/.local/state`, the
-prune's skip count in `~/.local/share/forgejo-runner`, the job directories
-and the caches.
+LaunchAgents, so a job cannot change those three files. The two scripts do work on paths a job can write: `ci-awake`'s pid file in
+`~/.local/state`, the job directories, and the caches. (The prune's skip count
+in `~/.local/share/forgejo-runner` is no longer writable by sandboxed jobs.)
 Neither writes through a link a job leaves at one of those files: each writes
 a new file beside the old one and renames it over, which replaces the link.
 The prune reads job directory names NUL-separated, so a newline in a name
@@ -181,7 +188,7 @@ checks the rendered sudoers rule, pf anchor and profile before it installs any
 of them.
 
 What is left fails closed. A job that swaps a parent folder
-(`~/.local/state`, `~/.local/share/forgejo-runner`, `~/.cache/act`) at the
+(`~/.local/state`, `~/.cache/act`) at the
 right moment can steer one of those writes, or one of the prune's deletes, to
 another folder of `cirunner`'s, `~/Library` included. What lands there is a
 file holding a number, or a deletion done as `cirunner`, never content the
@@ -247,9 +254,11 @@ later matching rule overrides an earlier one, so the allow must stay after the
 deny. Write `ip4`, not `ip`: in a profile with an `ip6` rule, an `ip` rule
 stops matching IPv4. The test must use 127.0.0.1, since IPv6 stays closed.
 
-### pf, the backstop
+### pf, the backstop and private-network block
 
-pf stays for `cirunner` processes outside the sandbox, should one escape it.
+pf is the backstop on `lo0` for `cirunner` processes outside the sandbox,
+should one escape it, and the primary block on outbound IPv4 traffic to private
+networks (Seatbelt cannot express CIDR ranges).
 It blocks every new TCP connection and all UDP traffic that `cirunner` opens
 on `lo0`, except TCP to the cache server's ports, and every SYN on `lo0`
 whose owner lookup fails (`user unknown`), whoever sent it; that rule stopped
@@ -257,10 +266,18 @@ the retransmit leak in a test (0 of 4,500). Only connection attempts are
 blocked, so `cirunner`'s own servers, such as the cache proxy, can still
 answer. A fifth rule drops inbound TCP to the cache ports on every interface
 except `lo0`, because runner 13 binds them on all interfaces and they must not
-be reachable from the LAN. pf reduces the exposure; it does not seal it. The
-five lines live in the anchor `com.apple/900.ci-runner`, loaded from
-`/etc/pf.anchors/ci-runner`; pfctl, and so `ci-watch`, counts seven rules,
-since each of the two lines with a port list becomes one rule per port.
+be reachable from the LAN. A sixth rule blocks outbound IPv4 traffic from
+`cirunner` on `! lo0` to RFC1918, Tailscale (`100.64.0.0/10`) and link-local
+(`169.254.0.0/16`) ranges, since the forge resolves to public Cloudflare IPs
+and jobs do not need LAN or tailnet peers. Normal macOS tools resolve DNS
+through `mDNSResponder` (which runs as `_mdnsresponder`), so blocking
+`100.64.0.0/10` does not affect them; tools that bypass `mDNSResponder` and
+query `/etc/resolv.conf` directly (such as `dig` or Node's `dns.resolve*`) fail
+when the resolver sits on Tailscale (`100.100.100.100`). pf reduces the
+exposure; it does not seal it. The six lines live in the anchor `com.apple/900.ci-runner`,
+loaded from `/etc/pf.anchors/ci-runner`; pfctl, and so `ci-watch`, counts
+twelve rules, since the port lists expand to one rule per port and the private
+CIDR list expands to one rule per range.
 `/etc/pf.conf` already evaluates `com.apple/*`, so it is never edited. The
 setup script checks the anchor with `pfctl -n` before it installs it, so a
 broken edit stops the script instead of leaving the old rules loaded.
@@ -312,8 +329,8 @@ finish.
    sudo pfctl -a com.apple/900.ci-runner -s rules
    ```
 
-   Exit 0 and seven rules (the anchor's five lines, two of them one rule per
-   port) mean the rules are back, and `ci-watch` agrees.
+   Exit 0 and twelve rules (the anchor's six lines expanded per port and CIDR)
+   mean the rules are back, and `ci-watch` agrees.
 2. `rules=0`: the anchor file is missing or does not load. The loader hides
    pfctl's errors; `sudo pfctl -a com.apple/900.ci-runner -f /etc/pf.anchors/ci-runner`
    shows them. Rerunning the setup script reinstalls the file.
@@ -393,8 +410,12 @@ the runner is idle.
 `prune-ci-caches` runs daily at 04:00 in `cirunner`'s session and waits up to
 15 minutes for a gap between jobs. It then removes job directories under
 `/Users/cirunner/.cache/act` that have not been touched for 2 days, resets the
-actions/cache store once it passes 20 GB, and clears cargo's registry cache
-once it passes 5 GB. The reset removes the cache blobs and `bolt.db` together,
+actions/cache store once it passes 20 GB, clears cargo's registry and git
+caches once they pass 5 GB, removes non-`stable-*` rustup toolchains once
+`/Users/cirunner/.rustup/toolchains` passes 2 GB, clears stale Xcode
+`DerivedData` dirs and build temp debris under `DARWIN_USER_TEMP_DIR` not
+touched for 2 days, and clears `DARWIN_USER_CACHE_DIR/clang` once it passes
+1 GB. The reset removes the cache blobs and `bolt.db` together,
 for the reason the
 [endeavour README](../../../endeavour/config/ci-runner/README.md#cache-bounding)
 gives, with the runner stopped the way `ci-runner stop` stops it, so a job

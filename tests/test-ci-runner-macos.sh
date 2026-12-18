@@ -166,6 +166,7 @@ else
 
   c="$R/config.yml"
   check "capacity 1"          grep -qx '  capacity: 1' "$c"
+  check "env_file disabled"   grep -qx '  env_file: ""' "$c"
   check "label macos:host"    grep -qx '  labels: \["macos:host"\]' "$c"
   check "shutdown_timeout"    grep -qx '  shutdown_timeout: 30m' "$c"
   check "legacy .runner path"  grep -qx '  file: /Users/cirunner/.local/share/forgejo-runner/.runner' "$c"
@@ -197,7 +198,9 @@ else
     && ok "pf rule 4 blocks loopback UDP" || fail "pf rule 4 blocks loopback UDP"
   [ "$(printf '%s\n' "$rules" | sed -n 5p)" = 'block return in quick on ! lo0 proto tcp from any to any port { 40480 40481 }' ] \
     && ok "pf rule 5 keeps the cache ports off the network" || fail "pf rule 5 keeps the cache ports off the network"
-  [ "$(printf '%s\n' "$rules" | wc -l | tr -d ' ')" = 5 ] && ok "pf has exactly five rules" || fail "pf has exactly five rules"
+  [ "$(printf '%s\n' "$rules" | sed -n 6p)" = 'block return out quick on ! lo0 inet from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 } user cirunner' ] \
+    && ok "pf rule 6 blocks outbound LAN, Tailscale and link-local IPv4" || fail "pf rule 6 blocks outbound LAN, Tailscale and link-local IPv4"
+  [ "$(printf '%s\n' "$rules" | wc -l | tr -d ' ')" = 6 ] && ok "pf has exactly six rules" || fail "pf has exactly six rules"
 
   # the sandbox profile: these rules, in this order (a later match overrides an
   # earlier one), each after a comment saying why
@@ -210,13 +213,14 @@ else
 (allow file-write* (subpath "/Users/cirunner/Library/Caches") (subpath "/Users/cirunner/Library/Developer"))
 (deny file-write* (literal "/Users/cirunner/Library/Caches") (literal "/Users/cirunner/Library/Developer"))
 (deny file-write-create (require-all (vnode-type SYMLINK) (regex #"^/Users/cirunner/Library/(Caches|Developer)/[^/]+$")))
+(deny file-write* (subpath "/Users/cirunner/.config/forgejo-runner") (subpath "/Users/cirunner/.local/share/forgejo-runner") (literal "/Users/cirunner/.config") (literal "/Users/cirunner/.local") (literal "/Users/cirunner/.local/share") (literal "/Users/cirunner/.env"))
 (deny file-write* (subpath "/private/var/at"))
 (deny appleevent-send)
 (deny lsopen)
 (deny file-mount)
-(deny mach-lookup (global-name "com.apple.installd.user") (global-name "com.apple.CoreSimulator.CoreSimulatorService"))'
+(deny mach-lookup (global-name "com.apple.installd.user") (global-name "com.apple.CoreSimulator.CoreSimulatorService") (global-name "com.apple.CoreDevice.CoreDeviceService"))'
   got=$(grep -v '^;' "$sb" | grep .)
-  [ "$got" = "$want" ] && ok "profile: exactly its thirteen rules, in order" || { fail "profile: exactly its thirteen rules, in order"; note "$got"; }
+  [ "$got" = "$want" ] && ok "profile: exactly its fourteen rules, in order" || { fail "profile: exactly its fourteen rules, in order"; note "$got"; }
   check "profile: a comment before every rule" awk '/^;/ { c = 1; next } NF { if (!c) exit 1; c = 0 }' "$sb"
   # CI_HOME goes into the link rule's regex with its metacharacters escaped.
   # shellcheck disable=SC1090 # the setup script, by its path
@@ -353,11 +357,11 @@ bp = ctypes.c_uint.in_dll(lib, "bootstrap_port")
 for name in sys.argv[1:]:
     port = ctypes.c_uint(0)
     print(name, lib.bootstrap_look_up(bp, name.encode(), ctypes.byref(port)))' \
-        com.apple.installd.user com.apple.CoreSimulator.CoreSimulatorService 2>&1
+        com.apple.installd.user com.apple.CoreSimulator.CoreSimulatorService com.apple.CoreDevice.CoreDeviceService 2>&1
     }
     outside=$(lookups)
     inside=$(lookups sandbox-exec -f "$sb")
-    for svc in com.apple.installd.user com.apple.CoreSimulator.CoreSimulatorService; do
+    for svc in com.apple.installd.user com.apple.CoreSimulator.CoreSimulatorService com.apple.CoreDevice.CoreDeviceService; do
       if ! grep -qx "$svc 0" <<< "$outside"; then
         skip "profile: $svc refused -- not registered here ($(grep "^$svc " <<< "$outside"))"
       elif grep -qx "$svc 1100" <<< "$inside"; then
@@ -427,6 +431,47 @@ for name in sys.argv[1:]:
       if [ ! -L "$D/moved" ]; then ok "profile: under it, a link cannot be moved up into Library/$d"; else fail "profile: under it, a link cannot be moved up into Library/$d"; rm -f "$D/moved"; fi
       rm -f "$D/sub/link"; rmdir "$D/sub" 2> /dev/null
     done
+
+    # Runner config, token, default .env and their parent directories: a job can
+    # read config.yml and write siblings under .config, but cannot alter the
+    # runner's config/token/.env or move their parent folders aside.
+    mkdir -p "$CH_SB/.config/forgejo-runner" "$CH_SB/.local/share/forgejo-runner"
+    echo cfg > "$CH_SB/.config/forgejo-runner/config.yml"
+    echo tok > "$CH_SB/.local/share/forgejo-runner/token"
+    if [ "$(sandbox-exec -f "$T/sb-home.sb" cat "$CH_SB/.config/forgejo-runner/config.yml" 2> /dev/null)" = cfg ]; then
+      ok "profile: under it, forgejo-runner still reads config.yml"
+    else
+      fail "profile: under it, forgejo-runner still reads config.yml"
+    fi
+    if sandbox-exec -f "$T/sb-home.sb" /bin/sh -c 'echo bad > "$1"' sh "$CH_SB/.config/forgejo-runner/config.yml" 2> /dev/null; then
+      fail "profile: under it, a job cannot write config.yml"
+    else
+      ok "profile: under it, a job cannot write config.yml"
+    fi
+    if sandbox-exec -f "$T/sb-home.sb" /bin/sh -c 'echo bad > "$1"' sh "$CH_SB/.local/share/forgejo-runner/token" 2> /dev/null; then
+      fail "profile: under it, a job cannot write the token file"
+    else
+      ok "profile: under it, a job cannot write the token file"
+    fi
+    if sandbox-exec -f "$T/sb-home.sb" /bin/sh -c 'echo A=1 > "$1"' sh "$CH_SB/.env" 2> /dev/null; then
+      fail "profile: under it, a job cannot create .env"
+    else
+      ok "profile: under it, a job cannot create .env"
+    fi
+    for p in .config .local .local/share; do
+      sandbox-exec -f "$T/sb-home.sb" mv "$CH_SB/$p" "$CH_SB/moved" 2> /dev/null
+      if [ -d "$CH_SB/$p" ] && [ ! -e "$CH_SB/moved" ]; then
+        ok "profile: under it, $p cannot be moved aside"
+      else
+        fail "profile: under it, $p cannot be moved aside"
+        mv "$CH_SB/moved" "$CH_SB/$p" 2> /dev/null
+      fi
+    done
+    if sandbox-exec -f "$T/sb-home.sb" /bin/sh -c 'touch "$1" && rm -f "$1"' sh "$CH_SB/.config/other" 2> /dev/null; then
+      ok "profile: under it, a job still writes sibling files under .config"
+    else
+      fail "profile: under it, a job still writes sibling files under .config"
+    fi
   fi
 fi
 
@@ -533,6 +578,7 @@ echo 111 > "$T/runner_pid"
 : > "$T/calls"
 run_prune() {
   HOME="$PH" ACTCACHE_DIR="$ACTCACHE_DIR" STATE_FILE="$STATE_FILE" WORKDIR_PARENT="$WORKDIR_PARENT" \
+    USER_TEMP_DIR="$T/usertmp" CLANG_CACHE_DIR="$T/usercache/clang" \
     ACTCACHE_LIMIT_MB=1 WAIT_MAX_SEC=0 POLL_SEC=1 DRAIN_MAX_SEC=3 DRAIN_POLL_SEC=1 LC_WATCH="$BOLT_DB" \
     "$PR" > "$T/prune.out" 2>&1
 }
@@ -599,7 +645,7 @@ mkdir -p "$nl_dir" "$WORKDIR_PARENT/stale" "$T/cwd/victim"; touch -t 20260101000
   && ok "prune removes a stale dir with a newline in its name, and nothing else" || fail "prune removes a stale dir with a newline in its name, and nothing else"
 # under the limit: nothing reset, count cleared
 rebuild_cache; echo 2 > "$STATE_FILE"; : > "$T/calls"
-HOME="$PH" ACTCACHE_DIR="$ACTCACHE_DIR" STATE_FILE="$STATE_FILE" WORKDIR_PARENT="$WORKDIR_PARENT" ACTCACHE_LIMIT_MB=100 WAIT_MAX_SEC=0 "$PR" > /dev/null 2>&1
+HOME="$PH" ACTCACHE_DIR="$ACTCACHE_DIR" STATE_FILE="$STATE_FILE" WORKDIR_PARENT="$WORKDIR_PARENT" USER_TEMP_DIR="$T/usertmp" CLANG_CACHE_DIR="$T/usercache/clang" ACTCACHE_LIMIT_MB=100 WAIT_MAX_SEC=0 "$PR" > /dev/null 2>&1
 [ -e "$ACTCACHE_DIR/bolt.db" ] && [ ! -s "$STATE_FILE" ] && ! grep -q "^launchctl" "$T/calls" && ok "prune under the limit clears the count and resets nothing" || fail "prune under the limit clears the count and resets nothing"
 # DRY_RUN deletes and writes nothing
 rebuild_cache; : > "$T/calls"; mkdir -p "$WORKDIR_PARENT/old"; touch -t 202601010000 "$WORKDIR_PARENT/old"
@@ -662,14 +708,77 @@ run_prune; rc=$?
   && ok "prune reports a bootstrap that keeps failing, with launchctl's error, and exits 0" \
   || { fail "prune reports a bootstrap that keeps failing, with launchctl's error, and exits 0"; note "$(tail -3 "$T/prune.out")"; }
 rm -f "$T/lc/boot_fail"; : > "$T/lc/loaded"; printf '%s\n' 4242 '' > "$T/lc/pids"
-# cargo's download cache goes when over its limit, only when idle
-mkdir -p "$PH/.cargo/registry/cache" "$PH/.cargo/registry/src"
+# cargo's download cache (registry + git) goes when over its limit, only when idle
+mkdir -p "$PH/.cargo/registry/cache" "$PH/.cargo/registry/src" "$PH/.cargo/git/checkouts" "$PH/.cargo/git/db"
 dd if=/dev/zero of="$PH/.cargo/registry/cache/c" bs=1024 count=2048 2> /dev/null
+echo git > "$PH/.cargo/git/checkouts/g"
+echo db > "$PH/.cargo/git/db/d"
 echo 222 > "$T/job_pid"
 CARGO_LIMIT_MB=1 run_prune
-[ -e "$PH/.cargo/registry/cache/c" ] && ok "prune keeps cargo's cache while busy" || fail "prune keeps cargo's cache while busy"
+[ -e "$PH/.cargo/registry/cache/c" ] && [ -e "$PH/.cargo/git/checkouts/g" ] && ok "prune keeps cargo's cache while busy" || fail "prune keeps cargo's cache while busy"
 : > "$T/job_pid"; CARGO_LIMIT_MB=1 run_prune
-[ ! -e "$PH/.cargo/registry/cache/c" ] && ok "prune clears cargo's cache over its limit" || fail "prune clears cargo's cache over its limit"
+[ ! -e "$PH/.cargo/registry/cache/c" ] && [ ! -e "$PH/.cargo/git/checkouts/g" ] && [ ! -e "$PH/.cargo/git/db/d" ] \
+  && ok "prune clears cargo's registry and git caches over its limit" || fail "prune clears cargo's registry and git caches over its limit"
+# rustup toolchains: non-stable toolchains go over RUSTUP_LIMIT_MB when idle; stable-* stays
+mkdir -p "$PH/.rustup/toolchains/stable-aarch64-apple-darwin" "$PH/.rustup/toolchains/1.99.0-aarch64-apple-darwin" "$PH/.rustup/update-hashes"
+dd if=/dev/zero of="$PH/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin" bs=1024 count=2048 2> /dev/null
+echo h > "$PH/.rustup/update-hashes/1.99.0-aarch64-apple-darwin"
+echo h > "$PH/.rustup/update-hashes/stable-aarch64-apple-darwin"
+echo 222 > "$T/job_pid"
+RUSTUP_LIMIT_MB=1 run_prune
+[ -d "$PH/.rustup/toolchains/1.99.0-aarch64-apple-darwin" ] && ok "prune keeps rustup toolchains while busy" || fail "prune keeps rustup toolchains while busy"
+: > "$T/job_pid"; DRY_RUN=1 RUSTUP_LIMIT_MB=1 run_prune
+[ -d "$PH/.rustup/toolchains/1.99.0-aarch64-apple-darwin" ] && grep -q 'would remove toolchain 1\.99\.0' "$T/prune.out" \
+  && ok "prune DRY_RUN reports non-stable rustup toolchains without removing them" || fail "prune DRY_RUN reports non-stable rustup toolchains without removing them"
+RUSTUP_LIMIT_MB=1 run_prune
+[ ! -e "$PH/.rustup/toolchains/1.99.0-aarch64-apple-darwin" ] && [ ! -e "$PH/.rustup/update-hashes/1.99.0-aarch64-apple-darwin" ] \
+  && [ -d "$PH/.rustup/toolchains/stable-aarch64-apple-darwin" ] && [ -f "$PH/.rustup/update-hashes/stable-aarch64-apple-darwin" ] \
+  && ok "prune removes non-stable rustup toolchains over its limit and keeps stable-*" || fail "prune removes non-stable rustup toolchains over its limit and keeps stable-*"
+# symlinked update-hashes must never be followed to delete protected files
+mkdir -p "$T/protected" "$PH/.rustup/toolchains/evil.plist"
+echo keep > "$T/protected/evil.plist"
+dd if=/dev/zero of="$PH/.rustup/toolchains/evil.plist/bin" bs=1024 count=2048 2> /dev/null
+rm -rf "${PH:?}/.rustup/update-hashes"
+ln -s "$T/protected" "$PH/.rustup/update-hashes"
+RUSTUP_LIMIT_MB=1 run_prune
+[ ! -e "$PH/.rustup/toolchains/evil.plist" ] && [ -f "$T/protected/evil.plist" ] \
+  && ok "prune does not follow a symlinked rustup update-hashes dir" || fail "prune does not follow a symlinked rustup update-hashes dir"
+rm -f "$PH/.rustup/update-hashes"
+# DerivedData, user temp debris and clang module cache
+DD="$PH/Library/Developer/Xcode/DerivedData"
+UT="$T/usertmp"
+CC="$T/usercache/clang"
+mkdir -p "$DD/old-app" "$DD/new-app" \
+  "$UT/swift-generated-sources" "$UT/TemporaryItems" "$UT/TemporaryDirectory.old" "$UT/TemporaryDirectory.new" \
+  "$UT/com.apple.keep" "$UT/taiyaku-old" "$CC/ModuleCache"
+touch -t 202601010000 "$DD/old-app" "$UT/TemporaryDirectory.old" "$UT/taiyaku-old" "$UT/com.apple.keep"
+: > "$UT/swift-generated-sources/old.swift"; : > "$UT/swift-generated-sources/new.swift"
+: > "$UT/TemporaryItems/old.tmp"; : > "$UT/stale.lock"; : > "$UT/fresh.lock"
+touch -t 202601010000 "$UT/swift-generated-sources/old.swift" "$UT/TemporaryItems/old.tmp" "$UT/stale.lock"
+dd if=/dev/zero of="$CC/ModuleCache/m" bs=1024 count=2048 2> /dev/null
+echo 222 > "$T/job_pid"
+CLANG_LIMIT_MB=1 run_prune
+[ -d "$DD/old-app" ] && [ -e "$UT/swift-generated-sources/old.swift" ] && [ -e "$CC/ModuleCache/m" ] \
+  && ok "prune keeps DerivedData, temp debris and clang cache while busy" || fail "prune keeps DerivedData, temp debris and clang cache while busy"
+: > "$T/job_pid"; DRY_RUN=1 CLANG_LIMIT_MB=1 run_prune
+[ -d "$DD/old-app" ] && [ -e "$UT/swift-generated-sources/old.swift" ] && [ -e "$CC/ModuleCache/m" ] \
+  && grep -q 'would remove 1 stale entries from .*swift-generated-sources' "$T/prune.out" \
+  && grep -q 'clang: .* would clear ' "$T/prune.out" \
+  && ok "prune DRY_RUN leaves DerivedData, temp debris and clang cache alone" || fail "prune DRY_RUN leaves DerivedData, temp debris and clang cache alone"
+CLANG_LIMIT_MB=1 run_prune
+[ ! -e "$DD/old-app" ] && [ -d "$DD/new-app" ] \
+  && [ ! -e "$UT/swift-generated-sources/old.swift" ] && [ -e "$UT/swift-generated-sources/new.swift" ] \
+  && [ ! -e "$UT/TemporaryItems/old.tmp" ] && [ ! -e "$UT/TemporaryDirectory.old" ] && [ -d "$UT/TemporaryDirectory.new" ] \
+  && [ ! -e "$UT/taiyaku-old" ] && [ ! -e "$UT/stale.lock" ] && [ -e "$UT/fresh.lock" ] && [ -d "$UT/com.apple.keep" ] \
+  && [ -d "$CC" ] && [ ! -e "$CC/ModuleCache" ] \
+  && ok "prune clears stale DerivedData, build temp debris (keeping com.apple.* and fresh files) and over-limit clang cache" \
+  || fail "prune clears stale DerivedData, build temp debris (keeping com.apple.* and fresh files) and over-limit clang cache"
+# symlinked temp subdir is never followed
+mkdir -p "$T/linked-victim"; : > "$T/linked-victim/old.swift"; touch -t 202601010000 "$T/linked-victim/old.swift"
+rm -rf "${UT:?}/swift-generated-sources"; ln -s "$T/linked-victim" "$UT/swift-generated-sources"
+run_prune
+[ -e "$T/linked-victim/old.swift" ] && ok "prune does not descend into a symlinked temp subdir" || fail "prune does not descend into a symlinked temp subdir"
+rm -f "$UT/swift-generated-sources"
 # logs: copied to .1 and emptied in place once over LOG_LIMIT_KB, even while a job
 # runs; an under-limit log and a linked one are left alone
 LD="$PH/Library/Logs"
