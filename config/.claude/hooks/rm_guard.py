@@ -75,6 +75,10 @@ governs only how far an approval the guard already earned may spread, and a hit
 WITHDRAWS the verdict rather than escalating it. A miss therefore costs exactly
 the status quo: the guard cannot make a line more dangerous than staying silent.
 
+Delete text beside a proven delete withdraws the allow the same way, unless
+nothing can run it or it was read as a script: `rm -rf ./build; echo 'rm -rf /'
+> run.sh; sh run.sh` is silent. See _note_delete_text.
+
 Two gaps used to sit here, and they were the same question -- ${VAR:?} proves a
 variable is NON-EMPTY, not that its target is safe. Both closed when the binding
 map was allowed to clear as well as condemn: a leading literal binding now
@@ -203,7 +207,15 @@ Known gaps, left open on purpose:
                                variable, a value read through more than one
                                unproven name, and a process substitution in a
                                command left to normal permissions (`git
-                               commit -F <(rm -rf /)`).
+                               commit -F <(rm -rf /)`). Beside a proven delete
+                               these keep the allow too: output sent to a file
+                               for the whole line (`exec > run.sh; echo '...'`),
+                               a reader renamed by zsh's `function x cat {`,
+                               a delete spelled across words (`echo rm '-rf /'
+                               > run.sh`), and a trap on a name set by a loop,
+                               `printf -v` or `: ${X:=/}`. A trap's action is
+                               read there, but only to withdraw the allow, never
+                               to ask.
 
     words read too plainly     A nameref behind an assignment word
                                (`X=/x/declare -n R=W`); a lone digit operand
@@ -922,8 +934,8 @@ DANGER_PAIRS = (
 
 # Fix 1: commands whose arguments are only ever printed or matched, never run.
 # sed and awk are absent on purpose -- GNU sed's `e` and awk's system() both
-# execute text.
-INERT_READERS = {"grep", "egrep", "fgrep", "rg", "echo", "printf"}
+# execute text. pkill is absent too: it signals what it matches.
+INERT_READERS = {"grep", "egrep", "fgrep", "rg", "pgrep", "echo", "printf"}
 # ...and what a line of them may pipe into or be mixed with. sort, uniq and
 # less are absent on purpose: each can write a file or run a program.
 SAFE_SINKS = {"head", "tail", "wc", "cut", "tr", "grep", "egrep", "fgrep", "rg",
@@ -931,7 +943,9 @@ SAFE_SINKS = {"head", "tail", "wc", "cut", "tr", "grep", "egrep", "fgrep", "rg",
 # The builtins that move the shell to a directory they name. zsh's chdir is
 # its cd under another name, and Claude Code's shell is zsh.
 CD_WORDS = ("cd", "chdir", "pushd", "popd")
-INERT_COMMANDS = INERT_READERS | SAFE_SINKS | {"cd", "chdir", "ls", "pwd", "true"}
+# ps is only a source: its output may be searched, but text in its own
+# arguments is not a search pattern.
+INERT_COMMANDS = INERT_READERS | SAFE_SINKS | {"cd", "chdir", "ls", "ps", "pwd", "true"}
 # Words that open or close a group, loop, function or coprocess. A pipe or
 # redirect on one sits outside every segment, so none may appear at all.
 GROUPING_WORDS = {"(", ")", "{", "}", "do", "done", "then", "fi", "else", "elif",
@@ -4811,7 +4825,13 @@ def _in_container(prefix):
 
 
 def ssh_remote_command(argv):
-    """ssh: -> the remote command string, or "" if this is an interactive login.
+    """ssh: -> the remote command string, or "" if this is an interactive login."""
+    rest = argv[ssh_remote_start(argv):]
+    return rest[0] if len(rest) == 1 else " ".join(rest)
+
+
+def ssh_remote_start(argv):
+    """ssh: -> the index its remote command starts at, len(argv) for none.
 
     OpenSSH reads options on both sides of the host: once it has the host it
     parses the words after it for options again, unless a `--` came before
@@ -4834,10 +4854,7 @@ def ssh_remote_command(argv):
             break
         host = i
         i += 1
-    if host is None or i >= len(argv):
-        return ""
-    rest = argv[i:]
-    return rest[0] if len(rest) == 1 else " ".join(rest)
+    return len(argv) if host is None else min(i, len(argv))
 
 
 def ssh_option_width(t):
@@ -5449,6 +5466,78 @@ def _note_unread_heredocs(cmd, read=()):
         _WITHDRAWN[0] = True
 
 
+# Tools that store a message, and the flags that carry it: text no shell reads.
+# Named, because `mytool --body 'rm -rf x'` may run what it is given.
+MESSAGE_COMMANDS = {"git", "gh", "gt", "tea", "glab"}
+_MESSAGE_LONG = r"--(?:message|body|title|description|notes|subject)"
+# -t is left out: it is gh's --template on the commands that print one.
+MESSAGE_FLAG_RE = re.compile(r"^(?:-[a-zA-Z]*m|-b|" + _MESSAGE_LONG + r")$")
+MESSAGE_GLUED_RE = re.compile(r"^" + _MESSAGE_LONG + r"=")
+# An assigned value that means the same written bare in front of a script.
+PLAIN_VALUE_RE = re.compile(r"^[\w./~:@%+,${}-]*$")
+
+
+def _trap_action_clears(action, toks, cwd, depth, trusted, local):
+    """Is a trap's action, read as a script, one the guard would allow or say
+    nothing about? The line's own assignments go in front of it: alone, the
+    "$X" of `X=/; trap 'rm -rf "$X"' EXIT` reads as a name nothing sets. A
+    value holding a substitution stays out, unreadable as it is on the line,
+    and so does a name neither the action nor another value mentions."""
+    if depth >= MAX_DEPTH:
+        return False
+    sets = [t for t in toks if ENV_ASSIGN_RE.match(t) and not has_subst(t)
+            and SENTINEL not in t]
+    read = " ".join([action] + [t.split("=", 1)[1] for t in sets])
+    sets = [t for t in sets if re.search(r"(?<!\w)%s(?!\w)" % t.split("=", 1)[0], read)]
+    if not all(PLAIN_VALUE_RE.match(t.split("=", 1)[1]) for t in sets):
+        return False
+    script = "".join(t + "; " for t in sets) + action
+    return all(f.decision == "allow"
+               for f in analyse(script, cwd, depth + 1, trusted=trusted, local=local))
+
+
+def _note_delete_text(toks, bounds, text, read, scripts, cwd, depth, trusted, local):
+    """Record delete text on the line that nothing read as a script and that
+    something may still run: `rm -rf ./build; echo 'rm -rf /' > run.sh; sh
+    run.sh`. The backstop asks about it only when nothing else was found, so
+    beside a delete proven safe this is what keeps the allow off it.
+
+    Only a token with whitespace in it can hold a whole delete; a delete
+    spelled across tokens is the line's own, and judged as one. Not text:
+
+    - scripts, the tokens a shell runs, and an ssh remote command: both were
+      read as scripts;
+    - a trap's action that clears when read as one, so an EXIT cleanup of a
+      temp dir costs nothing;
+    - a message git or a forge CLI stores.
+
+    Below depth 0 even inert text is recorded: where the script's output goes
+    is the outer line's to say, and `sh -c "echo '...'" > run.sh` reads as a
+    bare echo from inside.
+    """
+    hits = [i for i, t in enumerate(toks) if i not in scripts and re.search(r"\s", t)
+            and danger_hint(GIT_RM_RE.sub(" git-rm ", t))]
+    if not hits:
+        return
+    skip = set()
+    for s, e in bounds:
+        seg, base = toks[s:e], command_word(toks[s:e])[1]
+        here = [i for i in hits if s <= i < e]
+        if not here:
+            continue
+        if base == "ssh":
+            skip.update(i for i in here if i >= s + ssh_remote_start(seg))
+        elif base == "trap":
+            skip.update(i for i in here if _trap_action_clears(
+                toks[i], toks, cwd, depth, trusted, local))
+        elif base in MESSAGE_COMMANDS:
+            skip.update(i for i in here if MESSAGE_GLUED_RE.match(toks[i])
+                        or (i > s and MESSAGE_FLAG_RE.match(toks[i - 1])))
+    hits = [i for i in hits if i not in skip]
+    if hits and (depth or not _inert_matches(toks, bounds, text, read, hits)):
+        _WITHDRAWN[0] = True
+
+
 def _quiet_redirects(seg):
     """Does every redirection in seg leave its text unrunnable?
 
@@ -5514,18 +5603,22 @@ def _group_depths(toks, quoted, starts):
     return out
 
 
-def _inert_matches(toks, bounds, text, read):
+def _inert_matches(toks, bounds, text, read, hits=None):
     """Does every recursive-rm match on the line sit where nothing runs it?
+
+    hits: the tokens to answer for in place of every match, from a caller
+    that has accounted for the rest; rule 1 is then its business.
 
     The backstop asks "did a real recursive rm fail to parse?". It may answer
     no, match by match, only where the text is printed or searched and goes
     nowhere a shell could take it. The rest of the line is judged as it
-    is, and this runs only when that judgement found nothing, so a yes
-    leaves the line silent, never allowed. For every match:
+    is. For the backstop that judgement found nothing, so a yes leaves the
+    line silent; for _note_delete_text it found a safe delete, and a yes
+    leaves that allow standing. For every match:
 
     1. It is a token's -- `grep -n 'rm -rf' f; =rm -rf d` has a match (zsh's
        =rm is /usr/bin/rm) that no token holds.
-    2. It is an argument of grep, egrep, fgrep, rg, echo or printf, named
+    2. It is an argument of grep, egrep, fgrep, rg, pgrep, echo or printf, named
        bare (`./grep` is some other binary), reached through wrappers whose
        options the guard can read, with nothing in front but a quiet
        assignment (`PATH=/x grep` runs another grep), and no function,
@@ -5533,23 +5626,25 @@ def _inert_matches(toks, bounds, text, read):
        the line renames it.
     3. It is in no substitution, no group, subshell, loop, branch, function
        body or process substitution (`{ echo '...'; } | sh`), and no
-       heredoc body (`cat <<EOF | sh`), and no line rewrite of PATH.
+       heredoc body (`cat <<EOF | sh`), and no line rewrite of PATH or ARGV0.
     4. Its pipeline is plain commands only -- readers, safe sinks, cd, ls,
-       pwd, true -- with every redirection quiet: input, /dev/null, or a
+       ps, pwd, true -- with every redirection quiet: input, /dev/null, or a
        duplication onto 0, 1, 2 or -. No `rg --pre`, `--hostname-bin` or
-       `printf -v` in it.
+       `printf -v` in it, and no wrapper option in front of pgrep.
 
     A match in sed or awk, a shell's -c, python -c, ssh, eval, an unknown
     command, or a pipeline into any of them keeps the ask.
     """
-    hits = [i for i, t in enumerate(toks) if RM_RECURSIVE_RE.search(t)]
+    if hits is None:
+        hits = [i for i, t in enumerate(toks) if RM_RECURSIVE_RE.search(t)]
+        if (len(RM_RECURSIVE_RE.findall(text))
+                > sum(len(RM_RECURSIVE_RE.findall(toks[i])) for i in hits)):
+            return False
     if not hits or read is None:
         return False
-    if (len(RM_RECURSIVE_RE.findall(text))
-            > sum(len(RM_RECURSIVE_RE.findall(toks[i])) for i in hits)):
-        return False
     quoted, starts = read
-    if not all(_read_only_mentions(n, text) for n in ("PATH", "path", "RIPGREP_CONFIG_PATH")):
+    if not all(_read_only_mentions(n, text)
+               for n in ("PATH", "path", "RIPGREP_CONFIG_PATH", "ARGV0")):
         return False
     # The command at every start, read past wrappers, prefixes and leading
     # redirections, quoted or not: `\\hash`, `command hash`, `A=1 hash`,
@@ -5601,6 +5696,10 @@ def _inert_matches(toks, bounds, text, read):
                     t in ("--pre", "--hostname-bin")
                     or t.startswith(("--pre=", "--hostname-bin=")) for t in seg):
                 return False
+            # pgrep is pkill when argv[0] says so, and `exec -a` or `env --argv0`
+            # says it. No wrapper option at all, so a bundled `-ca` cannot hide one.
+            if base == "pgrep" and any(t.startswith("-") for t in seg[:j]):
+                return False
             if base == "printf" and any(t.startswith("-v") for t in seg[j + 1:]):
                 return False
             if m == k and (base not in INERT_READERS or i <= s + j):
@@ -5631,9 +5730,10 @@ def analyse(cmd, cwd, depth=0, trusted=True, outer_danger=False, reread=False,
     itself prove $HOME, since that reader inherits the line's.
     """
     # The allow is withdrawn, as RISKY_NEIGHBOURS does in main(): an allow
-    # would also approve a destructive heredoc body that something on the line
-    # may run. Silence leaves the line to normal permissions. Never touches an
-    # ask or a deny. Decided here, once, over what every depth recorded.
+    # would also approve a destructive heredoc body, or other delete text, that
+    # something on the line may run. Silence leaves the line to normal
+    # permissions. Never touches an ask or a deny. Decided here, once, over
+    # what every depth recorded.
     if depth == 0:
         _WITHDRAWN[0] = False
         _CD_SEARCHES[0] = False
@@ -7006,6 +7106,10 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
                                     f"relocates its work tree -- {GIT_RELOCATED}"))
 
     _note_unread_heredocs(cmd, read_bodies)
+    _note_delete_text(toks, bounds, text, quoted_starts,
+                      {si for _, si, _ in scripts}
+                      | {si for _, si, _, unread in herestrings if not unread},
+                      here_cwd, depth, trusted and rebind_at >= len(toks), local)
 
     # A command word the guard cannot read is nothing parsed either: its ask
     # may leave the line silent, so the backstop still runs beside it.
