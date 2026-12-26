@@ -74,6 +74,14 @@
   The scope can include the whole task directory when nothing needs to be
   kept. Record what was retained or left pending, why, and who owns the next
   action.
+  Standing approval: a session may delete, without asking me first, Cargo
+  `target*` directories that it or its subagents created under its own task's
+  `scratch/`, including inside a review worktree there, as soon as the review
+  or fix round that used them ends. First check that no process uses them and
+  that they hold only build output. Delete by exact path, never the parent. If
+  the rm guard asks, that prompt still stands. Every other closeout deletion
+  needs approval as above, including worktrees themselves, `bin/` folders and
+  other sessions' paths.
 - Put durable tool configuration, data, state, and caches in the corresponding
   XDG directories. Prefer a tool's redirect flag or environment variable when
   it would otherwise create new home entries. If it cannot be redirected,
