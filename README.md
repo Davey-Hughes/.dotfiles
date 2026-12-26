@@ -55,7 +55,9 @@ Edit `config/agents/AGENTS.md` itself, not a link. Claude Code's Edit and Write 
 
 `config/codex/AGENTS.md` links to the shared agent instructions above.
 `config/codex/skills/prep-pr/SKILL.md` provides local branch cleanup; invoke it
-with `$prep-pr`.
+with `$prep-pr`. `config/codex/skills/land-patches/SKILL.md` turns an archive of
+patches into PRs and lands them one at a time; invoke it with `$land-patches`.
+Claude Code, OpenCode and Antigravity link to both.
 
 Stow links these into `$XDG_CONFIG_HOME/codex` (normally `~/.config/codex`).
 The shell and systemd environment set `CODEX_HOME` to that directory. Codex uses
