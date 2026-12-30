@@ -122,6 +122,7 @@ class HerdrBridgeTests(unittest.TestCase):
         self.master = self.dir / 'ctl-%C'
         self.started = False
         self.loop = None
+        self.signs = []   # a file from each `signed` script, once it runs
 
     def tearDown(self):
         if self.loop:
@@ -147,14 +148,20 @@ class HerdrBridgeTests(unittest.TestCase):
 
         A copy of bash under that name, so it accepts any trailing arguments
         (they become $0, $1...) and stays up; the `; :` keeps bash from
-        exec'ing sleep in its place.
+        exec'ing sleep in its place. `wait_running` waits for it to be up.
         """
         program = self.dir / 'clients' / name
         program.parent.mkdir(exist_ok=True)
         if not program.exists():
             shutil.copyfile(shutil.which('bash'), program)
             program.chmod(0o755)
-        return [str(program), '-c', script, *args]
+        return [str(program), '-c', self.signed(script), *args]
+
+    def signed(self, script):
+        """`script`, leaving a file for `wait_running` as it starts."""
+        sign = self.dir / f'running-{len(self.signs)}'
+        self.signs.append(sign)
+        return f': >{shlex.quote(str(sign))}; {script}'
 
     def pane(self, name, *args, cwd=None, **client):
         """A pane whose process is called `name` (see `client`), in `cwd` if given."""
@@ -167,11 +174,19 @@ class HerdrBridgeTests(unittest.TestCase):
         else:
             pane = self.tmux('new-window', '-d', '-P', '-F', '#{pane_id}', '-t', 'test',
                              *where, *command)
-        for _ in range(30):
-            if self.tmux('display-message', '-p', '-t', pane, '#{pane_current_command}') == name:
-                return pane
-            time.sleep(0.1)
-        self.fail(f'pane never showed {name}')
+        self.wait_running()
+        self.assertEqual(self.option(pane, 'pane_current_command'), name)
+        return pane
+
+    def wait_running(self):
+        """Wait until every `signed` script so far is running.
+
+        tmux's word is not enough: until the new process has taken the pane's
+        terminal, tmux names the command it was given, while the bridge finds
+        no client there and skips the pane, and the pane has no directory yet.
+        """
+        self.assertTrue(self.wait_for(lambda: all(sign.exists() for sign in self.signs)),
+                        'a pane never started')
 
     def remote_client(self, target, session=None):
         """What `client` takes to run `herdr --remote`, and under it the ssh that
@@ -193,11 +208,9 @@ class HerdrBridgeTests(unittest.TestCase):
         return self.pane(*args, script=script)
 
     def respawn(self, pane, command):
-        """Replace what runs in `pane` and wait until tmux shows it."""
+        """Replace what runs in `pane` and wait until it is up."""
         self.tmux('respawn-pane', '-k', '-t', pane, *command)
-        name = Path(command[0]).name
-        self.assertTrue(self.wait_for(
-            lambda: self.option(pane, 'pane_current_command') == name))
+        self.wait_running()
 
     def agents(self, session, *statuses, title='claude'):
         """What `herdr agent list` prints for `session`, compact like herdr's."""
@@ -745,10 +758,11 @@ class HerdrBridgeTests(unittest.TestCase):
     def split(self, pane, *flags):
         """Split `pane` the way ~/.tmux.conf does; the new pane's directory."""
         before = set(self.tmux('list-panes', '-a', '-F', '#{pane_id}').split())
-        subprocess.run(['bash', str(BRIDGE), '--split', pane, *flags, 'sleep 60'],
+        subprocess.run(['bash', str(BRIDGE), '--split', pane, *flags, self.signed('sleep 60')],
                        env=self.env(), check=True, capture_output=True, timeout=20)
         new = set(self.tmux('list-panes', '-a', '-F', '#{pane_id}').split()) - before
         self.assertEqual(len(new), 1, 'one new pane')
+        self.wait_running()
         return self.option(new.pop(), 'pane_current_path')
 
     def test_a_split_opens_where_the_herdr_pane_in_focus_is(self):
@@ -792,10 +806,11 @@ class HerdrBridgeTests(unittest.TestCase):
     def window(self, pane):
         """Open a window from `pane` the way ~/.tmux.conf does; the pane in it."""
         before = set(self.tmux('list-panes', '-a', '-F', '#{pane_id}').split())
-        subprocess.run(['bash', str(BRIDGE), '--window', pane, 'sleep 60'],
+        subprocess.run(['bash', str(BRIDGE), '--window', pane, self.signed('sleep 60')],
                        env=self.env(), check=True, capture_output=True, timeout=20)
         new = set(self.tmux('list-panes', '-a', '-F', '#{pane_id}').split()) - before
         self.assertEqual(len(new), 1, 'one new pane')
+        self.wait_running()
         new = new.pop()
         self.assertNotEqual(self.option(new, 'window_id'), self.option(pane, 'window_id'),
                             'in a window of its own')
