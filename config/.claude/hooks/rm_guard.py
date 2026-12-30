@@ -104,6 +104,10 @@ named target*, in ~/.local/state/agents/<project>/<task>/.../scratch/, tagged by
 Cargo, with only Cargo's entries at its top, that no process is seen to use. See
 idle_cargo_target, and the gaps below.
 
+An option of rsync or rclone the guard does not know is read both with a value
+and without, so every word that may be the destination is judged. See
+operand_roles.
+
 Known gaps, left open on purpose:
 
     a stale binding clearing   no known vehicle -- which is not "closed", and
@@ -198,6 +202,19 @@ Known gaps, left open on purpose:
                                literal `rm` anywhere is read, since the rm
                                scan reads every token.
 
+    a command redefined        A line that makes an alias or writes zsh's
+                               tables of aliases or functions asks for each
+                               delete on it (defines_alias). One that defines
+                               a function called rm, or points `hash` at
+                               another program, does not: `rm() { command rm
+                               /etc "$@"; }; rm -rf /tmp/a` clears. An alias
+                               from an earlier tool call or the shell's own
+                               startup is not on the line to be seen.
+
+    links rclone follows       --copy-links and its variables are read off the
+    by its config              line. A remote or a wrapper that sets it
+                               elsewhere is not seen.
+
     text run some other way    The guard reads a script handed to a shell by
                                -c, a heredoc, or a here-string -- every one a
                                shell reads, since zsh's MULTIOS feeds it them
@@ -229,7 +246,8 @@ Known gaps, left open on purpose:
                                -rf 1 >/dev/null`); a flag variable split by
                                zsh's `${=Y}` or quoted `$'...'`; a find or
                                fd flag held in a variable (`Y='-delete /';
-                               find ./x $Y`, `a=-x; fd . / $a rm -rf {}`); an
+                               find ./x $Y`, `a=-x; fd . / $a rm -rf {}`), or
+                               an rsync or rclone one that follows links; an
                                ANSI-C `$'...'` word read as written (`cd $'/'
                                && rm -rf usr`); find under another name
                                (`gfind`, `bfs`); an `LD_PRELOAD` exported
@@ -596,12 +614,17 @@ REDIRECT_TOKEN_RE = re.compile(r"^(?:\d*[<>][<>&|]*|&>>?)$")
 # past both the shape rule AND the backstop -- the backstop only refuses a
 # command word that cannot be a NAME, and `{fd}` looks like one.
 #
-# zsh rejects the whole construct with a parse error, so this is not reachable
-# from the Bash tool as it stands. It is fixed regardless: which shell runs the
-# command is a measured fact about today's environment, not a property of this
-# guard, and the same docstring that records the measurement says the narrowing
-# rests on it.
+# zsh reads it as a redirection too.
 FD_BRACE_RE = re.compile(r"^\{\w+\}$")
+# Every redirection operator either shell has, zsh's `&>|` and `&>>|` included,
+# for operand_roles, which loses nothing by taking a word for one.
+ANY_REDIRECT_RE = re.compile(r"^(?:\d*|&)[<>][<>&|]*$")
+
+
+class Redirection(str):
+    """A redirection operator seen unquoted, so that it cannot be an operand."""
+
+
 # What may precede an unquoted `#` for it to start a comment. Bash requires the
 # start of a word, so `./build#x` is a filename and not a comment -- a
 # distinction shlex does not make, which is the other half of the same bug.
@@ -771,10 +794,57 @@ RSYNC_VALUE_OPTS = {
 }
 # Short flags whose value is the next token when they end a bundle (-e ssh).
 RSYNC_SHORT_VALUE = set("efTBM")
+# ...and the options that take none. An option in neither set is read both ways
+# (see operand_roles), so one missing here costs a prompt and one wrongly here
+# hides a destination.
+RSYNC_FLAGS = {
+    "--verbose", "--quiet", "--checksum", "--archive", "--recursive",
+    "--relative", "--backup", "--update", "--inplace", "--append",
+    "--append-verify", "--dirs", "--mkpath", "--links", "--copy-links",
+    "--copy-unsafe-links", "--safe-links", "--munge-links", "--copy-dirlinks",
+    "--keep-dirlinks", "--hard-links", "--perms", "--executability", "--acls",
+    "--xattrs", "--owner", "--group", "--devices", "--specials", "--times",
+    "--atimes", "--omit-dir-times", "--omit-link-times", "--super",
+    "--fake-super", "--sparse", "--preallocate", "--dry-run", "--whole-file",
+    "--one-file-system", "--existing", "--ignore-non-existing",
+    "--ignore-existing", "--remove-source-files", "--ignore-missing-args",
+    "--ignore-errors", "--force", "--partial", "--delay-updates",
+    "--prune-empty-dirs", "--numeric-ids", "--ignore-times", "--size-only",
+    "--fuzzy", "--compress", "--cvs-exclude", "--from0", "--secluded-args",
+    "--stats", "--human-readable", "--progress", "--itemize-changes",
+    "--list-only", "--fsync", "--ipv4", "--ipv6",
+}
+# A --remote-option with its value glued on.
+RSYNC_REMOTE_OPTION_RE = re.compile(r"^(?:--remote-option=|-[A-Za-z0-9]*?M)(.+)$")
+RSYNC_SHORT_FLAGS = set("vqcarRbudlLkKHpEAXogDtUNOJSnWxIyzCF0s8hPi46Vm")
 RCLONE_DESTRUCTIVE = {
     "sync", "purge", "delete", "deletefile", "rmdir", "rmdirs", "move",
     "cleanup",
 }
+# The same two sets for rclone, which has hundreds more of each. Only its global
+# flags: in front of the subcommand rclone takes the next word as the value of a
+# flag that belongs to one subcommand, --create-empty-src-dirs among them.
+RCLONE_VALUE_OPTS = {
+    "--config", "--log-file", "--filter", "--exclude", "--include",
+    "--transfers", "--checkers", "--bwlimit",
+}
+RCLONE_FLAGS = {
+    "--progress", "--verbose", "--quiet", "--dry-run", "--interactive",
+    "--update", "--checksum", "--size-only", "--fast-list", "--ignore-existing",
+    "--ignore-times", "--ignore-errors", "--delete-excluded", "--delete-before",
+    "--delete-during", "--delete-after", "--links", "--copy-links",
+    "--skip-links", "--metadata", "--one-file-system", "--stats-one-line",
+}
+RCLONE_SHORT_FLAGS = set("PvqnixuclLIM")
+# The environment's spellings of rclone's --copy-links: RCLONE_COPY_LINKS,
+# RCLONE_LOCAL_COPY_LINKS, RCLONE_CONFIG_<remote>_COPY_LINKS.
+RCLONE_LINKS_ENV_RE = re.compile(r"RCLONE_(?:\w+_)?COPY_LINKS")
+# How many words of one rclone command are read as its subcommand before the
+# guard stops and asks. Each is a pass over the rest of the line.
+MAX_RCLONE_SUBS = 8
+# rclone and rsync read a colon before the first slash as a remote, whatever
+# stands in front of it: `my remote:x`, `remote,copy_links:/x`, `[::1]:/x`.
+REMOTE_COLON_RE = re.compile(r"^[^/]*:")
 SSH_VALUE_OPTS = {
     "-p", "-i", "-l", "-o", "-F", "-L", "-R", "-D", "-c", "-m", "-b", "-e",
     "-J", "-W", "-S", "-w", "-Q", "-E", "-I", "-B", "-O", "-P",
@@ -4913,76 +4983,205 @@ def fd_targets(argv):
     return destructive, roots, follows
 
 
+def operand_roles(argv, start, takes_value, literal=False):
+    """-> (firsts, lasts, earlier, options): the tokens of argv[start:] that
+    may be its first operand, its last, one with another after it, and an
+    option rather than some other option's value. Each is a sorted list of
+    indexes; firsts pairs them with whether a `--` came before, and options
+    with whether every reading makes them one.
+
+    takes_value(option) says whether the next word is that option's value:
+    True, False, or None for an option it does not know, which is read both
+    ways. So is what shlex leaves unclear, having dropped the quotes: a
+    redirection, unless it is a Redirection; the `)` or `}` that may close the
+    group this command is in, and so end it; and a lone `-`, which rclone skips
+    in front of its subcommand. A word read both ways is named beside the
+    operand it may be hiding, never in its place.
+    """
+    n = len(argv)
+
+    def is_redirect(i):
+        return start <= i < n and bool(ANY_REDIRECT_RE.match(argv[i]))
+
+    def steps(i, mode):
+        """-> (next token, its mode, is this token an operand)."""
+        t = argv[i]
+        if is_redirect(i):
+            yield min(i + 2, n), mode, False
+            if argv[i + 1:i + 2] == ["!"]:
+                yield min(i + 3, n), mode, False    # zsh's `>! file`
+            if isinstance(t, Redirection):
+                return
+        elif (t.isdigit() or FD_BRACE_RE.match(t)) and is_redirect(i + 1):
+            yield i + 1, mode, False    # a file descriptor
+        elif t in (")", "}"):
+            yield n, mode, False
+        elif t == "-" and mode == "open":
+            yield i + 1, mode, False
+        if mode == "value":
+            yield i + 1, "open", False
+        elif mode == "open" and t == "--":
+            yield i + 1, "literal", False
+        elif mode == "open" and t.startswith("-") and len(t) > 1:
+            takes = takes_value(t)
+            if takes is not False:
+                yield i + 1, "value", False
+            if not takes:
+                yield i + 1, "open", False
+        else:
+            yield i + 1, mode, True
+
+    modes = ("open", "value", "literal")
+    # Whether the words from here on may hold no operand, and whether some.
+    bare = {(n, m): True for m in modes}
+    more = {(n, m): False for m in modes}
+    for i in range(n - 1, start - 1, -1):
+        for m in modes:
+            nexts = list(steps(i, m))
+            bare[i, m] = any(not op and bare[j, k] for j, k, op in nexts)
+            more[i, m] = any(op or more[j, k] for j, k, op in nexts)
+    # Forward: which of those points the command line may be read to reach,
+    # and which of them with no operand yet.
+    begin = (start, "literal" if literal else "open")
+    reached, clean = {begin}, {begin}
+    firsts, lasts, earlier, options = set(), set(), set(), set()
+    closed = n      # where a group may have ended the command
+    for i in range(start, n):
+        for m in modes:
+            if (i, m) not in reached:
+                continue
+            if m == "open" and argv[i].startswith("-"):
+                options.add(i)
+            for j, k, op in steps(i, m):
+                if j == n and i + 1 < n and argv[i] in (")", "}"):
+                    closed = min(closed, i)
+                reached.add((j, k))
+                if not op:
+                    if (i, m) in clean:
+                        clean.add((j, k))
+                    continue
+                if (i, m) in clean:
+                    firsts.add((i, k == "literal"))
+                if bare[j, k]:
+                    lasts.add(i)
+                if more[j, k]:
+                    earlier.add(i)
+    sure = [(i, i < closed and not is_redirect(i - 1) and not any(
+        (i, m) in reached for m in modes if m != "open")) for i in sorted(options)]
+    return sorted(firsts), sorted(lasts), sorted(earlier), sure
+
+
+def option_takes_value(t, flags, values, short_flags, short_values):
+    """-> does option t take the next word as its value? None when unknown."""
+    if t.startswith("--"):
+        if "=" in t or t in flags:
+            return False
+        return True if t in values else None
+    letters = t[1:]
+    if all(c in short_flags for c in letters):
+        return False
+    if letters[-1] in short_values and all(c in short_flags for c in letters[:-1]):
+        return True
+    return None
+
+
+def rsync_takes_value(t):
+    if RSYNC_DELETE_RE.fullmatch(t) or t.startswith("--no-"):
+        return False
+    return option_takes_value(t, RSYNC_FLAGS, RSYNC_VALUE_OPTS,
+                              RSYNC_SHORT_FLAGS, RSYNC_SHORT_VALUE)
+
+
+def rclone_takes_value(t):
+    return option_takes_value(t, RCLONE_FLAGS, RCLONE_VALUE_OPTS,
+                              RCLONE_SHORT_FLAGS, set())
+
+
+def has_option(argv, names, letters):
+    """-> the first token of argv that is one of these long options, or a
+    bundle of short ones holding one of these letters; else None. A word that
+    starts with xargs's input may be any option."""
+    for t in argv:
+        if t.startswith(XARGS_INPUT):
+            return "with an option from xargs"
+        if t.startswith("--"):
+            if t.split("=", 1)[0].replace("_", "-") in names:
+                return t
+        elif t.startswith("-") and any(c in letters for c in t[1:]):
+            return t
+    return None
+
+
 def rsync_targets(argv):
-    """rsync: -> (destructive, targets, ok, label).
+    """rsync: -> (destructive, ends, ok). ends lists what each end loses, as
+    (targets, label, follows, sure); sure is False when the flag may be some
+    other option's value, so that this may be no delete at all.
 
     Two flags destroy, and they destroy opposite ends of the transfer:
 
         --delete                prunes the DESTINATION to match the source
         --remove-source-files   deletes each transferred file from the SOURCE
 
-    The second was missed entirely, so `rsync -a --remove-source-files /home/u/
-    /backup/` passed in silence while emptying /home/u.
+    Each end has its own options that reach through a symlink below it to
+    delete what it points at: -K and --no-implied-dirs at the destination; -L,
+    -k and --copy-unsafe-links at the source. rsync 3.5 refuses those deletes,
+    3.1 makes them, and which one runs is not in the command. A
+    --remote-option may hold any of them, for a local copy too.
     """
-    destructive, drains_source, operands, ok = False, False, [], True
-    i = 1
-    while i < len(argv):
-        t = argv[i]
-        if t == "--":
-            operands.extend(argv[i + 1:])
-            break
-        if t.startswith("--"):
-            head = t.split("=", 1)[0]
-            if RSYNC_DELETE_RE.match(head):
-                destructive = True
-            if head == "--remove-source-files":
-                destructive = drains_source = True
-            if "=" not in t and head in RSYNC_VALUE_OPTS:
-                i += 2
-                continue
-        elif t.startswith("-") and len(t) > 1:
-            if t[-1] in RSYNC_SHORT_VALUE:
-                i += 2
-                continue
-        else:
-            operands.append(t)
-        i += 1
-    if len(operands) < 2:
-        ok = False  # cannot tell the source from the destination
-    if not ok:
-        return destructive, [], ok, ""
-    if drains_source:
-        return destructive, operands[:-1], ok, (
-            "rsync --remove-source-files deletes each transferred file "
-            "from the source")
-    return destructive, operands[-1:], ok, (
-        "rsync --delete prunes the destination to match the source")
+    _, lasts, earlier, options = operand_roles(argv, 1, rsync_takes_value)
+    names = [(argv[i].split("=", 1)[0], sure) for i, sure in options]
+    prunes = [sure for t, sure in names if RSYNC_DELETE_RE.match(t)]
+    drains = [sure for t, sure in names if t == "--remove-source-files"]
+    if not (prunes or drains):
+        return False, [], True
+    if not lasts or not earlier:
+        return True, [], False  # cannot tell the source from the destination
+    words = argv[1:] + [m.group(1) for m in map(RSYNC_REMOTE_OPTION_RE.match, argv[1:]) if m]
+    ends = []
+    if drains:
+        ends.append(([argv[i] for i in earlier],
+                     "rsync --remove-source-files deletes each transferred file "
+                     "from the source",
+                     has_option(words, {"--copy-links", "--copy-dirlinks",
+                                        "--copy-unsafe-links"}, "Lk"),
+                     any(drains)))
+    if prunes:
+        ends.append(([argv[i] for i in lasts],
+                     "rsync --delete prunes the destination to match the source",
+                     has_option(words, {"--keep-dirlinks", "--no-implied-dirs"}, "K"),
+                     any(prunes)))
+    return True, ends, True
 
 
 def rclone_targets(argv):
-    """rclone: -> (destructive, targets, subcommand). sync/move destroy the
-    destination; purge/delete/rmdir destroy what they name. The subcommand
-    comes back either way, so a caller can see one xargs supplied."""
-    operands, sub = [], ""
-    i = 1
-    while i < len(argv):
-        t = argv[i]
-        if t.startswith("-"):
-            i += 2 if ("=" not in t and t in ("--config", "--log-file", "--filter",
-                                              "--exclude", "--include", "--transfers",
-                                              "--checkers", "--bwlimit")) else 1
+    """rclone: -> [(subcommand, targets)], one for each word that may be the
+    subcommand; targets is None when it deletes nothing. The first
+    MAX_RCLONE_SUBS that delete are read, and one more has no targets.
+
+    sync prunes its destination. move empties its source and writes over what
+    is in its destination, so it is judged at both ends. The rest destroy what
+    they name.
+    """
+    out, read = [], 0
+    for i, literal in operand_roles(argv, 1, rclone_takes_value)[0]:
+        sub = argv[i]
+        if sub not in RCLONE_DESTRUCTIVE:
+            out.append((sub, None))
             continue
-        operands.append(t)
-        i += 1
-    if not operands:
-        return False, [], ""
-    sub = operands[0]
-    if sub not in RCLONE_DESTRUCTIVE:
-        return False, [], sub
-    rest = operands[1:]
-    if sub in ("sync", "move"):
-        return True, rest[-1:], sub  # destination is pruned to match source
-    return True, rest, sub           # purge/delete/rmdir destroy what they name
+        read += 1
+        if read > MAX_RCLONE_SUBS:
+            out.append((sub, []))
+            break
+        _, lasts, earlier, _ = operand_roles(argv, i + 1, rclone_takes_value, literal)
+        named = lasts if sub == "sync" else sorted({*lasts, *earlier})
+        out.append((sub, [argv[k] for k in named]))
+    return out
+
+
+RCLONE_LABELS = {
+    "sync": "rclone sync prunes the destination to match the source",
+    "move": "rclone move empties its source and writes over its destination",
+}
 
 
 def strip_redirections(argv):
@@ -5474,12 +5673,13 @@ def analyse_segment(argv, cwd, depth, assigned=None, loops=None,
                     opaque_names=frozenset(), line_literals=None,
                     reread=False, outer_danger=False, glued=False,
                     read_xargs=True, home=None, session_cwd=None, condemn_cwds=(),
-                    pwd_here=False, rebuilt_names=frozenset()):
+                    pwd_here=False, rebuilt_names=frozenset(), rclone_links=False):
     """-> [Finding] for the non-rm commands in one segment.
 
     may_clear is decided per SEGMENT by analyse, because that is the unit a
     rebinding can sit before or after; every target found in here shares it.
-    git_relocated is decided per LINE, for the reason GIT_RELOCATE_RE gives.
+    git_relocated is decided per LINE, for the reason GIT_RELOCATE_RE gives,
+    and so is rclone_links: see _RCLONE_LINKS.
     trusted is analyse's: False inside a string another shell re-reads, and
     passed on to every target this judges. opaque_names, rebuilt_names,
     line_literals, reread, glued, home and pwd_here are analyse's too; see
@@ -5513,7 +5713,8 @@ def analyse_segment(argv, cwd, depth, assigned=None, loops=None,
                       line_literals=line_literals,
                       reread=reread, outer_danger=outer_danger, glued=glued,
                       home=home, session_cwd=session_cwd,
-                      condemn_cwds=condemn_cwds, pwd_here=pwd_here)
+                      condemn_cwds=condemn_cwds, pwd_here=pwd_here,
+                      rclone_links=rclone_links)
             return (analyse_segment(argv, *same, read_xargs=False, **kw)
                     + analyse_segment(with_xargs_input(argv[p[0]:], p[1]),
                                       *same, **kw))
@@ -5534,14 +5735,24 @@ def analyse_segment(argv, cwd, depth, assigned=None, loops=None,
     if not argv:
         return out
 
-    def rate(targets, label, missing, bare_var_ok=False, follows=None):
+    def rate(targets, label, missing, bare_var_ok=False, follows=None,
+             remotes=False, sure=True, deny_only=False):
         """Judge each target, tagging every Finding with the same why-this-one label.
 
         follows names a flag that makes the command follow symlinks below
         its targets (find -L, fd --follow). Every root's proof is about the
         root alone, under /tmp and the cwd as under the home roots, so such a
         target asks where it would have cleared. A deny stays a deny.
+        remotes says the command takes REMOTE_COLON_RE's remotes, which are
+        paths of the far end and no file here. sure is False when one reading
+        of the command deletes nothing: an allow would approve whatever else
+        that reading does, so a safe target is then left without a finding.
+        deny_only keeps nothing but denies: rsync and rclone are read a second
+        time with every redirection as a word too, and rclone's `--` passed
+        over, so that reading them closely never costs a deny.
         """
+        if deny_only and not targets:
+            return
         if not targets:
             out.append(Finding("ask", segment, label, None, missing))
             return
@@ -5555,10 +5766,13 @@ def analyse_segment(argv, cwd, depth, assigned=None, loops=None,
                                     line_literals=line_literals, reread=reread,
                                     glued=glued, home=home, base=session_cwd,
                                     condemn_cwds=condemn_cwds, pwd_here=pwd_here)
+            if remotes and d == "allow" and REMOTE_COLON_RE.match(t):
+                d, r = "ask", "remote path -- the guard cannot see what is on the far end"
             if follows and d == "allow":
                 d, r = "ask", (f"{follows} follows symlinks below {t}, so what it "
                                f"deletes is not bounded by it ({r})")
-            out.append(Finding(d, segment, label, t, r))
+            if d == "deny" or not deny_only and (sure or d != "allow"):
+                out.append(Finding(d, segment, label, t, r))
 
     def input_runs(flags, what):
         """xargs's input after an exec flag is in the command run per match,
@@ -5590,21 +5804,31 @@ def analyse_segment(argv, cwd, depth, assigned=None, loops=None,
                  follows=follows)
         input_runs(FD_EXEC_FLAGS, base)
     elif base == "rsync":
-        destructive, targets, ok, label = rsync_targets(argv)
+        destructive, ends, ok = rsync_targets(argv)
         if destructive and not ok:
             out.append(Finding("ask", segment,
                                "rsync deletes at one end of this transfer", None,
                                "the source and destination could not be told apart"))
-        elif destructive:
-            rate(targets, label, "no operand to delete from")
+        for targets, label, follows, sure in ends:
+            rate(targets, label, "no operand to delete from",
+                 follows=follows and f"rsync {follows}", remotes=True, sure=sure)
+        for targets, label, _, _ in rsync_targets([str(t) for t in argv])[1]:
+            rate(targets, label, "", deny_only=True)
     elif base == "rclone":
-        destructive, targets, sub = rclone_targets(argv)
-        if destructive:
-            label = ("rclone %s prunes the destination to match the source" % sub
-                     if sub in ("sync", "move")
-                     else "rclone %s destroys what it names" % sub)
-            rate(targets, label, f"rclone {sub} with no operand")
-        elif outer_danger and XARGS_INPUT in sub:
+        subs = rclone_targets(argv)
+        follows = has_option(argv[1:], {"--copy-links"}, "L") or (
+            "with RCLONE_COPY_LINKS" if rclone_links else None)
+        sure = all(targets is not None for _, targets in subs)
+        for sub, targets in subs:
+            if targets is not None:
+                rate(targets, RCLONE_LABELS.get(sub, f"rclone {sub} destroys what it names"),
+                     f"rclone {sub} with no operand",
+                     follows=follows and f"rclone {follows}", remotes=True, sure=sure)
+        for sub, targets in rclone_targets([str(t) for t in argv if t != "--"]):
+            rate(targets or [], RCLONE_LABELS.get(sub, f"rclone {sub} destroys what it names"),
+                 "", deny_only=True)
+        if outer_danger and any(targets is None and XARGS_INPUT in sub
+                                for sub, targets in subs):
             out.append(Finding("ask", segment, "rclone's subcommand", None,
                                "xargs supplies rclone's subcommand from its "
                                "input, so what it does is not in the command"))
@@ -5690,6 +5914,10 @@ _WITHDRAWN = [False]
 # text read below a line is part of that line's own text, except a sourced
 # file, which is read in its place and tested there.
 _CD_SEARCHES = [False]
+# Does any text on the line name RCLONE_COPY_LINKS? A script the line runs
+# inherits its environment, so every depth below shares the answer. One set only
+# inside such a script counts for the line around it too, which costs a prompt.
+_RCLONE_LINKS = [False]
 
 
 def _note_unread_heredocs(cmd, read=()):
@@ -5813,6 +6041,51 @@ QUIET_ENV_RE = re.compile(
 RENAMERS = {"alias", "hash", "enable", "autoload", "functions"}
 RENAMING_TABLE_RE = re.compile(
     r"^(?:functions|aliases|galiases|saliases|dis_functions|dis_aliases)(?:\[|\+?=)")
+# The same tables where something other than a plain assignment may write them:
+# `: ${galiases[X]::=/}`, `read 'galiases[X]'`, `typeset -A galiases`. The
+# plain words `aliases` and `functions` count only as an argument of a builtin
+# that sets the names it is given.
+ALIAS_TABLE_RE = re.compile(
+    r"(?<!\w)(?:dis_)?(?:[gs]aliases(?!\w)|aliases(?:\[|::?=)"
+    r"|functions(?:\[[^\]]*\])?::?=)")
+NAME_SETTERS = {"read", "set", "typeset", "declare", "local", "export", "readonly",
+                "vared", "printf", "print"}
+PLAIN_TABLES = {"aliases", "functions", "dis_aliases", "dis_functions"}
+ALIASED_REASON = ("an alias or a zsh alias or function table set on this line may "
+                  "change what this delete runs")
+
+
+def defines_alias(cmd):
+    """Does this text make an alias, or write one of zsh's tables of them?
+
+    A global alias renames any word, an operand included, and an alias for rm
+    adds operands of its own. zsh parses a `-c` string whole, so there one
+    made on the line reaches only a substitution, an eval or a trap; a script
+    on stdin or in a file, and bash everywhere, take it from the next line on.
+    Which of those reads a line is not worth telling apart: a line that makes
+    an alias and deletes is rare. Not a heredoc's body, which is read as a
+    script of its own where a shell takes it.
+    """
+    code = strip_heredocs(cmd)
+    try:
+        toks = tokenize(code)
+        masked = mask_opaque(code)[0]
+    except ValueError:
+        return "alias" in cmd
+    if any(RENAMING_TABLE_RE.match(t) or ALIAS_TABLE_RE.search(t) for t in toks):
+        return True
+    bounds = segment_bounds(toks)
+    for s, e in bounds + inner_starts(toks, bounds, _quoted_and_starts(toks, masked)):
+        seg = toks[s:e]
+        j, base = effective_command(seg)[:2]
+        if base == "alias" and any("=" in t or "$" in t or has_subst(t)
+                                   for t in seg[j + 1:]):
+            return True
+        if base in NAME_SETTERS and not PLAIN_TABLES.isdisjoint(seg[j + 1:]):
+            return True
+    return False
+
+
 # What each opener of a group, subshell, loop or branch is closed by.
 GROUP_CLOSER_FOR = {"(": ")", "{": "}", "if": "fi", "case": "esac", "for": "done",
                     "while": "done", "until": "done", "select": "done",
@@ -5970,7 +6243,11 @@ def analyse(cmd, cwd, depth=0, trusted=True, outer_danger=False, reread=False,
     if depth == 0:
         _WITHDRAWN[0] = False
         _CD_SEARCHES[0] = False
+        _RCLONE_LINKS[0] = False
     findings = _analyse(cmd, cwd, depth, trusted, outer_danger, reread, local)
+    if any(f.decision == "allow" for f in findings) and defines_alias(cmd):
+        findings = [f._replace(decision="ask", reason=f"{ALIASED_REASON} ({f.reason})")
+                    if f.decision == "allow" else f for f in findings]
     if (depth == 0 and _WITHDRAWN[0] and findings
             and all(f.decision == "allow" for f in findings)):
         return []
@@ -7157,6 +7434,9 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
 
     # --- everything else, one segment at a time.
     git_relocated = git_relocates(text, toks, bounds)
+    if any(RCLONE_LINKS_ENV_RE.search(t) for t in toks):
+        _RCLONE_LINKS[0] = True
+    rclone_links = _RCLONE_LINKS[0]
     quoted_toks = quoted_starts[0] if quoted_starts else set()
     for start, end in bounds:
         # A quoted separator is a word, so a command's arguments run on past
@@ -7166,15 +7446,19 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
             stop += 1
             while stop < len(toks) and toks[stop] not in SEPARATORS:
                 stop += 1
+        seg = toks[start:stop]
+        if quoted_starts:
+            seg = [Redirection(t) if ANY_REDIRECT_RE.match(t) and k not in quoted_toks
+                   else t for k, t in enumerate(seg, start)]
         found = analyse_segment(
-            toks[start:stop], cwds_at(start)[0], depth, assigned,
+            seg, cwds_at(start)[0], depth, assigned,
             loops_at(loops, scopes, start),
             start < rebind_at, git_relocated, trusted,
             opaque_names=opaque_names, rebuilt_names=rebuilt_names,
             line_literals=literals_at(start), reread=reread,
             outer_danger=danger, glued=glued, home=home,
             session_cwd=cwd, condemn_cwds=cwds_at(start)[1],
-            pwd_here=pwd_ok and start < rebind_at)
+            pwd_here=pwd_ok and start < rebind_at, rclone_links=rclone_links)
         # Only after the command: a `(` before it opens a subshell, a
         # function's body or a loop's word list.
         name_at = next((k for k in range(start, stop)
