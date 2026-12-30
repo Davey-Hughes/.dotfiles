@@ -503,6 +503,18 @@ CASES = [
     ("rclone move writes over the destination", "rclone move /tmp/x ~/Documents", "ask"),
     ("rclone move between safe folders", "rclone move /tmp/a /tmp/x", "allow"),
     ("rclone move at the root", "rclone move / /tmp/x", "deny"),
+    # moveto is move, with the destination's own name given.
+    ("rclone moveto drains the source", "rclone moveto ~/Documents /tmp/x", "ask"),
+    ("rclone moveto writes over the destination", "rclone moveto /tmp/x ~/Documents", "ask"),
+    ("rclone moveto between safe folders", "rclone moveto /tmp/a /tmp/x", "allow"),
+    ("rclone moveto at the root", "rclone moveto / /tmp/x", "deny"),
+    ("rclone moveto to a remote", "rclone moveto /tmp/a remote:b", "ask"),
+    # bisync carries a delete made on either side to the other.
+    ("rclone bisync deletes on the first side", "rclone bisync ~/Documents /tmp/x", "ask"),
+    ("rclone bisync deletes on the second", "rclone bisync /tmp/x ~/Documents", "ask"),
+    ("rclone bisync between safe folders", "rclone bisync /tmp/a /tmp/x --resync", "allow"),
+    ("rclone bisync at the root", "rclone bisync /tmp/x /", "deny"),
+    ("rclone bisync with a remote", "rclone bisync remote:b /tmp/x", "ask"),
     # Both of rsync's deleting flags at once judge both ends.
     ("rsync: --delete beside --remove-source-files",
      "rsync -a --delete --remove-source-files /tmp/a/ ~/Documents", "ask"),
@@ -534,6 +546,8 @@ CASES = [
     ("rsync --no-implied-dirs", "rsync -aR --no-implied-dirs --delete /tmp/a/ /tmp/b/", "ask"),
     ("rsync: xargs may supply -K",
      "ls | xargs -I{} rsync -a --delete {} /tmp/a/ /tmp/b/", "ask"),
+    ("rclone moveto -L drains through links", "rclone moveto -L /tmp/a /tmp/b", "ask"),
+    ("rclone bisync -L deletes through links", "rclone bisync -L /tmp/a /tmp/b", "ask"),
     ("rclone --links copies the links themselves", "rclone sync --links /tmp/a /tmp/b", "allow"),
     # An alias rewrites words the guard reads as written. zsh applies one made
     # on the line inside a substitution, an eval or a script on stdin.
@@ -3537,9 +3551,15 @@ DEGRADED_GIT = (
     # ...and git anywhere must not lend an rm the git-rm exemption.
     ("an rm of a path named git", "rm -rf /etc/git", "ask"),
 )
+# The degraded path reads rclone's subcommand from lists of its own, which have
+# to keep up with the guard's.
+DEGRADED_RCLONE = tuple(
+    (f"rclone {sub}", f"rclone {sub} /src /dst", "ask")
+    for sub in sorted(rm_guard.RCLONE_DESTRUCTIVE)
+) + (("an rclone that deletes nothing", "rclone copy /src /dst", "pass"),)
 # Each runs twice: through jq's per-segment scan, and with jq hidden, through
 # the grep over the raw payload.
-WRAPPER_CHECKS = 5 + 2 * len(DEGRADED_GIT)
+WRAPPER_CHECKS = 5 + 2 * len(DEGRADED_GIT + DEGRADED_RCLONE)
 
 
 def check_wrapper():
@@ -3592,7 +3612,7 @@ def check_wrapper():
         for tool in ("cat", "sed", "grep"):
             os.symlink(tools[tool], os.path.join(bin_dir, tool))
         no_jq = dict(os.environ, PATH=bin_dir)
-        for what, cmd, expected in DEGRADED_GIT:
+        for what, cmd, expected in DEGRADED_GIT + DEGRADED_RCLONE:
             d, _ = run([tools["bash"], os.path.join(tmp, os.path.basename(WRAPPER))],
                        cmd)
             want(f"wrapper: degraded path, {what}", d, expected)

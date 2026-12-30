@@ -14,6 +14,7 @@ Covered, each with its own notion of "which argument is the target":
     rsync --delete          the DESTINATION (last operand)
     rsync --remove-source-files   the SOURCE -- the opposite end
     rclone sync/purge/...   the destination / the named remote path
+    rclone move/moveto/bisync   BOTH ends
     git clean               only with a relocated work tree -- see below
     ssh host '<cmd>'        re-analysed remotely, with no local safe roots
 
@@ -818,8 +819,8 @@ RSYNC_FLAGS = {
 RSYNC_REMOTE_OPTION_RE = re.compile(r"^(?:--remote-option=|-[A-Za-z0-9]*?M)(.+)$")
 RSYNC_SHORT_FLAGS = set("vqcarRbudlLkKHpEAXogDtUNOJSnWxIyzCF0s8hPi46Vm")
 RCLONE_DESTRUCTIVE = {
-    "sync", "purge", "delete", "deletefile", "rmdir", "rmdirs", "move",
-    "cleanup",
+    "sync", "bisync", "purge", "delete", "deletefile", "rmdir", "rmdirs",
+    "move", "moveto", "cleanup",
 }
 # The same two sets for rclone, which has hundreds more of each. Only its global
 # flags: in front of the subcommand rclone takes the next word as the value of a
@@ -5158,9 +5159,10 @@ def rclone_targets(argv):
     subcommand; targets is None when it deletes nothing. The first
     MAX_RCLONE_SUBS that delete are read, and one more has no targets.
 
-    sync prunes its destination. move empties its source and writes over what
-    is in its destination, so it is judged at both ends. The rest destroy what
-    they name.
+    sync prunes its destination. move and moveto empty their source and write
+    over what is in their destination, and bisync carries a delete made on
+    either side to the other, so all three are judged at both ends. The rest
+    destroy what they name.
     """
     out, read = [], 0
     for i, literal in operand_roles(argv, 1, rclone_takes_value)[0]:
@@ -5181,6 +5183,8 @@ def rclone_targets(argv):
 RCLONE_LABELS = {
     "sync": "rclone sync prunes the destination to match the source",
     "move": "rclone move empties its source and writes over its destination",
+    "moveto": "rclone moveto empties its source and writes over its destination",
+    "bisync": "rclone bisync deletes and overwrites on both sides to make them match",
 }
 
 

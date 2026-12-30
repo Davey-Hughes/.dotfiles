@@ -111,7 +111,7 @@ if [ -n "$cmd" ]; then
       -delete|-exec|-execdir|-ok|-okdir)            f_finddel=1 ;;
       -x|-X|--exec|--exec-batch)                    f_fdexec=1 ;;
       --delete|--delete-*|--del|--remove-source-files) f_rsdel=1 ;;
-      sync|purge|delete|deletefile|rmdir|rmdirs|move|cleanup) f_rcact=1 ;;
+      sync|bisync|purge|delete|deletefile|rmdir|rmdirs|move|moveto|cleanup) f_rcact=1 ;;
       clean)                                        f_clean=1 ;;
       --recursive|--recursive=*|--no-preserve-root) f_rec=1 ;;
       --*) : ;;                              # other long opts ignored (not --force)
@@ -131,7 +131,7 @@ else
   raw=${raw//\\t/ }
   printf '%s' "$raw" \
     | sed -E 's/(^|[^A-Za-z0-9_-])git[[:space:]]+rm([^A-Za-z0-9_-]|$)/\1git-rm\2/g' \
-    | grep -Eq '(^|[^A-Za-z0-9_-])rm[[:space:]]+(-[[:alnum:]]*[rR]|--recursive|--no-preserve-root)|(^|[^A-Za-z0-9_-])(-delete|-execdir|-exec|--delete|--del|--exec-batch|--remove-source-files)([^A-Za-z0-9_-]|$)|rclone[[:space:]]+(sync|purge|delete|move|cleanup)' && ask
+    | grep -Eq '(^|[^A-Za-z0-9_-])rm[[:space:]]+(-[[:alnum:]]*[rR]|--recursive|--no-preserve-root)|(^|[^A-Za-z0-9_-])(-delete|-execdir|-exec|--delete|--del|--exec-batch|--remove-source-files)([^A-Za-z0-9_-]|$)|rclone[[:space:]]+(sync|bisync|purge|delete|rmdir|move|cleanup)' && ask
   # git clean only when something on the line relocates its work tree.
   printf '%s' "$raw" | grep -Eq '(^|[^A-Za-z0-9_-])clean([^A-Za-z0-9_-]|$)' \
     && printf '%s' "${raw//[\"\'\\]/}" | grep -Eiq -- "$RELOC" && ask
