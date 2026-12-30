@@ -98,6 +98,12 @@ read clears as base did, since an empty one only errors; "$d"/x and "$d"/* still
 ask. An unguarded $PWD/x is ./x: `zsh -c` always sets PWD, so ${PWD:?} adds
 nothing there.
 
+An idle Cargo target directory in an agent task's scratch/ clears, so that a
+session can clear up its own builds with nobody there to answer: a whole folder
+named target*, in ~/.local/state/agents/<project>/<task>/.../scratch/, tagged by
+Cargo, with only Cargo's entries at its top, that no process is seen to use. See
+idle_cargo_target, and the gaps below.
+
 Known gaps, left open on purpose:
 
     a stale binding clearing   no known vehicle -- which is not "closed", and
@@ -229,6 +235,22 @@ Known gaps, left open on purpose:
                                (`gfind`, `bfs`); an `LD_PRELOAD` exported
                                before a reader.
 
+    an idle Cargo target       The guard cannot tell whose folder it is, nor
+                               whether its owner is done with it. Only the top
+                               is judged: a file someone left inside debug/ or
+                               tmp/ goes with it, and so does a clone past the
+                               walk's bound. The proof is about the moment of
+                               the check: a build that starts before the delete
+                               fails, and what the same line moves in first
+                               (`mv ~/x target/debug; rm -rf target`) goes too,
+                               as it does under /tmp. A process this user may
+                               not read -- another user's, a container's, or
+                               one marked undumpable -- is seen only by a Cargo
+                               lock it holds, so a test it runs from the folder
+                               is missed, and so is any program that only
+                               mapped a library from it. No /proc, as on macOS,
+                               means every one asks.
+
 A third approach was built and withdrawn: prepending a runtime validator to the
 command through the hook's `updatedInput`, so that approving a prompt would be
 safe against an empty variable. Three designs, four review rounds, a Critical in
@@ -288,6 +310,7 @@ The verdict is plain text. Claude Code renders permissionDecisionReason through
 a component that strips control characters, so nothing here may rely on colour;
 see the note above MAX_ECHO for what that cost and why it is not coming back.
 """
+import functools
 import json
 import os
 import posixpath
@@ -1592,7 +1615,146 @@ def nested_work_tree(p, home):
     return None
 
 
-def classify_path(p, cwd, home=None, through_glob=False, base=None):
+# Where agents keep a task's files, below the home: <project>/<task>/, with
+# disposable ones in a scratch/ under the task.
+AGENT_STATE = ".local/state/agents"
+# What Cargo puts at the top of a target directory, or of the folder for one
+# --target below it. A profile's folder is known by its lock file instead: a
+# profile can have any name, and a folder called release/ can hold anything.
+CARGO_FILES = {"CACHEDIR.TAG", ".rustc_info.json", ".rustdoc_fingerprint.json",
+               ".future-incompat-report.json"}
+CARGO_TAG_LINE = "# This file is a cache directory tag created by cargo."
+CARGO_DIRS = {"cargo-timings", "doc", "package", "tmp"}
+CARGO_LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+PROC = "/proc"
+# The inode in a /proc/locks line, from its major:minor:inode. The device is
+# not compared: btrfs reports another one there than stat does.
+LOCKED_INODE_RE = re.compile(r" [0-9a-f]+:[0-9a-f]+:(\d+) ")
+
+
+class RelayedHome(str):
+    """The home, for a delete whose segment is not simply that delete run here.
+
+    `docker exec c rm`, `chroot /mnt rm` and `watch rm` delete on another
+    disk, or later, and rsync and rclone also write to what they name. What
+    idle_cargo_target reads here is no proof about any of those. The other
+    rules take it as the plain home.
+    """
+
+
+def _in_task_scratch(p, agents):
+    """Is p <agents>/<project>/<task>/.../scratch/.../target*? Both normal."""
+    if not _under(p, agents):
+        return False
+    parts = p[len(agents) + 1:].split("/")
+    return "scratch" in parts[2:-1] and parts[-1].startswith("target")
+
+
+def _profile_locks(d):
+    """-> the inodes of the lock files Cargo keeps at the top of a profile's
+    folder; empty when d is no such folder."""
+    out = set()
+    for name in CARGO_LOCKS:
+        try:
+            st = os.lstat(os.path.join(d, name))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            out.add(st.st_ino)
+    return out
+
+
+def _cargo_locks(top, in_triple=False):
+    """-> the inodes of the Cargo locks in top, or None when top is not a
+    folder Cargo made with only Cargo's entries at its top.
+
+    The tag must be Cargo's: other tools write a CACHEDIR.TAG too. A folder
+    for one --target has its own tag, and is held to the same rule. Below
+    that nothing is judged but a .git, looked for from each entry so that a
+    large debug/ does not use up the walk before tmp/ is reached.
+    """
+    tag = _read_git_file(os.path.join(top, "CACHEDIR.TAG"))
+    if CARGO_TAG_LINE not in (tag or "").splitlines():
+        return None
+    locks = set()
+    with os.scandir(top) as it:
+        for e in it:
+            if e.is_file(follow_symlinks=False) and e.name in CARGO_FILES:
+                continue
+            if not e.is_dir(follow_symlinks=False) or e.name.lower() == ".git":
+                return None
+            found = _profile_locks(e.path)
+            if not found and e.name not in CARGO_DIRS:
+                found = None if in_triple else _cargo_locks(e.path, in_triple=True)
+                if found is None:
+                    return None
+            if _git_entry_below(e.path):
+                return None
+            locks |= found
+    return locks
+
+
+@functools.lru_cache(maxsize=None)
+def _process_paths():
+    """-> every process's cwd, executable and open files, as /proc names them.
+
+    One this user may not read is left out: most of the machine's are, so
+    asking about them would ask every time. Cached, since it is the slowest
+    thing the guard does and one line may name several folders.
+    """
+    os.readlink(f"{PROC}/self/cwd")       # no /proc to read raises here
+    out = []
+    for pid in filter(str.isdigit, os.listdir(PROC)):
+        links = [f"{PROC}/{pid}/cwd", f"{PROC}/{pid}/exe"]
+        try:
+            links += [f"{PROC}/{pid}/fd/{n}" for n in os.listdir(f"{PROC}/{pid}/fd")]
+        except (PermissionError, FileNotFoundError, ProcessLookupError):
+            pass
+        for link in links:
+            try:
+                out.append(os.readlink(link))
+            except (PermissionError, FileNotFoundError, ProcessLookupError):
+                pass
+    return out
+
+
+def _in_use(top, locks):
+    """Does a process stand in top, run from it or hold a file in it, or hold
+    one of locks? /proc/locks shows a build this user cannot otherwise see,
+    such as root's or a container's. Raises OSError when /proc cannot say."""
+    with open(f"{PROC}/locks") as fh:
+        if locks & {int(i) for i in LOCKED_INODE_RE.findall(fh.read())}:
+            return True
+    return any(q == top or _under(q, top) for q in _process_paths())
+
+
+def idle_cargo_target(p, home):
+    """Is p a Cargo target directory in an agent task's scratch/ that nothing
+    is using? Whatever cannot be shown is False, a disk error included.
+
+    p is the path as written. Both its spelling and its realpath must lie in
+    a task's scratch/, so no link on the way leads out, and p itself is a
+    directory and no link. Local only, and off under --no-disk, since every
+    part of the proof reads the disk. The processes are read last, being slow.
+    """
+    if (NO_DISK or not home or isinstance(home, RelayedHome)
+            or ".." in p.split("/")):
+        return False
+    try:
+        norm = posixpath.normpath(p)
+        agents = posixpath.normpath(posixpath.join(home, AGENT_STATE))
+        real = os.path.realpath(norm)
+        if not (_stays_under(p, agents, home) and _in_task_scratch(norm, agents)
+                and _in_task_scratch(real, os.path.realpath(agents))
+                and stat.S_ISDIR(os.lstat(norm).st_mode)):
+            return False
+        locks = _cargo_locks(real)
+        return locks is not None and not _in_use(real, locks)
+    except (OSError, ValueError):
+        return False
+
+
+def classify_path(p, cwd, home=None, through_glob=False, base=None, globbed=False):
     """Classify a fully-literal path. -> (decision, reason)
 
     cwd is where the shell stands when this runs: the session's own, or a cd
@@ -1602,7 +1764,9 @@ def classify_path(p, cwd, home=None, through_glob=False, base=None):
     home is the local $HOME, or None for a far end; see analyse.
     through_glob is True for a glob's literal prefix when a `/` follows the
     wildcard: the shell may then walk through a link no one can see yet, so
-    neither home root nor work tree may clear it.
+    neither home root nor work tree may clear it. globbed is True for any
+    glob's literal prefix: what is deleted is then not p itself, and the rule
+    for a Cargo target directory is about the whole of one.
     """
     if not posixpath.isabs(p):
         # A literal relative path is resolved against the cwd it runs in and
@@ -1637,7 +1801,7 @@ def classify_path(p, cwd, home=None, through_glob=False, base=None):
             # cwd happens to be" was true of its depth and not of what it
             # was: `cd && rm -rf ./Documents` cleared as a relative path.
             d, r = classify_path(resolved, cwd, home, through_glob,
-                                 cwd if base is None else base)
+                                 cwd if base is None else base, globbed)
             return d, f"lands at {resolved}; {r}"
         # No cwd to resolve against -- the far side of an ssh, or a container,
         # where the working directory is whatever the login or the image
@@ -1676,6 +1840,8 @@ def classify_path(p, cwd, home=None, through_glob=False, base=None):
         return "ask", held
     if tree:
         return "allow", f"inside the git work tree {tree}"
+    if not globbed and idle_cargo_target(p, home):
+        return "allow", f"idle Cargo target directory in agent scratch: {norm}"
     return "ask", f"absolute path outside safe roots: {norm}"
 
 
@@ -1982,6 +2148,8 @@ def classify_one(op, cwd, bare_var_ok=True, assigned=None, loops=None,
             if d == "allow" and isinstance(values, OutsideLoop):
                 return "ask", (f"{r} -- but this runs outside the loop that "
                                f"sets ${name}, which may never have run here")
+            if d == "allow" and isinstance(values, RenamedWords):
+                return "ask", f"{RENAMED_REASON} ({r})"
             if d == "allow" and isinstance(values, SplitWords):
                 return "ask", (f"{r} -- but an unquoted ${name} may split the "
                                "loop's words into other paths, on whitespace in "
@@ -2107,7 +2275,7 @@ def classify_one(op, cwd, bare_var_ok=True, assigned=None, loops=None,
         if prefix in ("", "/"):
             return "deny", "glob directly under the filesystem root"
         return classify_path(prefix, cwd, home, through_glob="/" in op[idx:],
-                             base=base)
+                             base=base, globbed=True)
 
     return classify_path(op, cwd, home, base=base)
 
@@ -3656,6 +3824,11 @@ class OutsideLoop(list):
     """
 
 
+class RenamedWords(list):
+    """A loop's words where zsh may read one as another path; see renames.
+    They may condemn as written; none clears."""
+
+
 class SplitWords(list):
     """A loop's words where an unquoted use may split them into others.
 
@@ -3699,6 +3872,31 @@ def _quoted_and_starts(toks, masked=""):
                     and i - 2 in starts and i - 2 not in quoted)):
             starts.add(i)
     return quoted, starts
+
+
+NUMERIC_GLOB_RE = re.compile(r"^[0-9]*-[0-9]*$")
+
+
+def numeric_glob(toks, k):
+    """Does zsh's <x-y> start at toks[k], a token no quoting touched? It
+    matches a number, so `a<1-5>` is a3 and never a, and its `>` redirects
+    nothing: the word after it is one more operand."""
+    return (toks[k] == "<" and k + 2 < len(toks) and toks[k + 2].startswith(">")
+            and NUMERIC_GLOB_RE.match(toks[k + 1]) is not None)
+
+
+def renames(toks, k):
+    """Does toks[k], a token no quoting touched, make zsh read a word beside
+    it as another path? As <x-y> does, and an unquoted `(`: among a command's
+    words that is a pattern, or the glob qualifiers of the word before it,
+    whose modifiers rename that word -- `x(:h)` is x's parent.
+    """
+    t = toks[k]
+    return ("(" in t and set(t) <= OPERATOR_CHARS) or numeric_glob(toks, k)
+
+
+RENAMED_REASON = ("zsh reads an unquoted `(` or `<x-y>` among these words as a "
+                  "glob, which can name another path")
 
 
 def stdin_redirections(toks, s, e, quoted):
@@ -3985,22 +4183,35 @@ def loop_bindings(toks, resolve=None):
             out[name] = None
         elif name in out:
             merged = out[name] + [w for w in words if w not in out[name]]
-            split = isinstance(out[name], SplitWords) or isinstance(words, SplitWords)
-            out[name] = SplitWords(merged) if split else merged
+            kind = next((c for c in (RenamedWords, SplitWords)
+                         if isinstance(out[name], c) or isinstance(words, c)), list)
+            out[name] = kind(merged)
         else:
             out[name] = words
 
     for i, t in enumerate(toks):
-        if t in ("for", "select") and i + 1 < len(toks) and BARE_NAME_RE.match(toks[i + 1]):
+        if (t in ("for", "select", "foreach") and i + 1 < len(toks)
+                and BARE_NAME_RE.match(toks[i + 1])):
             name = toks[i + 1]
-            if i + 2 < len(toks) and toks[i + 2] == "in":
+            # zsh's `for a b in ...` gives each name every other word.
+            more = i + 2
+            while (more < len(toks) and BARE_NAME_RE.match(toks[more])
+                   and toks[more] != "in" and toks[more] not in KEYWORDS):
+                bind(toks[more], None)
+                more += 1
+            if more > i + 2:
+                bind(name, None)
+            elif i + 2 < len(toks) and toks[i + 2] == "in":
                 words, j = [], i + 3
                 while j < len(toks) and toks[j] not in SEPARATORS and toks[j] != "do":
                     words.append(toks[j])
                     j += 1
+                renamed = any(renames(words, k) for k in range(len(words)))
                 words = [readable(w, i) for w in words]
                 if not words or any(w is None for w in words):
                     bind(name, None)
+                elif renamed:
+                    bind(name, RenamedWords(words))
                 elif any(re.search(r"\s", w) for w in words):
                     fields = [f for w in words for f in w.split() if f not in words]
                     bind(name, SplitWords(words + list(dict.fromkeys(fields))))
@@ -4309,6 +4520,18 @@ def candidate_cwds(toks, cwd, resolve=None, searches=False, masked=""):
     return list(dict.fromkeys(cwd_readings(toks, cwd, resolve, searches, masked)))
 
 
+def _dotdot_after_link(p):
+    """Does a `..` in p follow a symlink? A cd reads p as its normpath, but a
+    physical one -- cd -P, set -P, zsh's chaselinks -- goes where the disk
+    does, and which of them runs is not always on the line."""
+    if NO_DISK or ".." not in p.split("/"):
+        return False
+    try:
+        return os.path.realpath(p) != os.path.realpath(posixpath.normpath(p))
+    except (OSError, ValueError):
+        return True
+
+
 def cwd_readings(toks, cwd, resolve=None, searches=False, masked="", marks=None):
     """-> every directory a relative operand in this command can resolve
     against, the session's own cwd first and alone as the reading that no cd
@@ -4389,6 +4612,8 @@ def cwd_readings(toks, cwd, resolve=None, searches=False, masked="", marks=None)
             continue
         if base not in CD_WORDS:
             continue
+        if any(numeric_glob(toks, k) for k in range(start, end)):
+            out.append(UNKNOWN_CWD)
         # Options first. One the guard does not know -- `pushd -n`, a typo --
         # may change what the next word means, so the shell is unplaceable.
         # `-` and a stack index (`-2`) are targets, not options. Redirections
@@ -4425,6 +4650,8 @@ def cwd_readings(toks, cwd, resolve=None, searches=False, masked="", marks=None)
         if through:
             out.append(posixpath.normpath(got) if posixpath.isabs(got)
                        else UNKNOWN_CWD)
+            if _dotdot_after_link(got):
+                out.append(UNKNOWN_CWD)
         elif resolve is not None and target.startswith("~"):
             # A $HOME the line does not prove: it writes HOME, or a rebinding
             # may have run before the cd.
@@ -4439,10 +4666,14 @@ def cwd_readings(toks, cwd, resolve=None, searches=False, masked="", marks=None)
             out.append(UNKNOWN_CWD)
         elif posixpath.isabs(target):
             out.append(posixpath.normpath(target))
+            if _dotdot_after_link(target):
+                out.append(UNKNOWN_CWD)
         else:
             # Each reading only adds a candidate, so a deny one of them finds
             # still stands beside the unknown.
             here = list(dict.fromkeys(out))
+            if any(_dotdot_after_link(posixpath.join(c, target)) for c in here if c):
+                out.append(UNKNOWN_CWD)
             moved_to = [posixpath.normpath(posixpath.join(c, target))
                         if c and posixpath.isabs(c) else UNKNOWN_CWD for c in here]
             if len(here) + len(moved_to) > MAX_CWDS:
@@ -5262,6 +5493,8 @@ def analyse_segment(argv, cwd, depth, assigned=None, loops=None,
     out = []
     segment = argv
     idx, base = command_word(argv)
+    if home and base not in ("find", "fd", "fdfind"):
+        home = RelayedHome(home)
     # xargs CMD ARGS runs CMD ARGS with its input: judge exactly that. The
     # input stands where xargs puts it, as XARGS_INPUT; see with_xargs_input.
     # The words as written are judged too, as the fallback below reads them
@@ -6111,6 +6344,12 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
     # may_clear -- unless the line could change it: by writing the name, or
     # by reaching something that rebinds without one.
     home = _home() if local else None
+    # An alias or a function may stand under any name on the line, find's and
+    # nice's included, and run the delete somewhere else.
+    if home and (defines_function(toks) or any(
+            command_name(t) in RENAMERS or t == "function" or RENAMING_TABLE_RE.match(t)
+            for t in toks)):
+        home = RelayedHome(home)
     if home and _read_only_mentions("HOME", cmd) and not _indirection_present(cmd):
         assigned = dict(assigned, HOME=home)
     # The free passes read a name off a token shlex has unquoted, which is
@@ -6765,6 +7004,9 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
         while i < len(toks) and (toks[i] not in SEPARATORS
                                  or (quoted is not None and i in quoted)):
             t = toks[i]
+            if (quoted is None or i not in quoted) and numeric_glob(toks, i):
+                i += 3
+                continue
             if (t != "|&" and (t in REDIRECTS or REDIRECT_TOKEN_RE.match(t))
                     and (quoted is None or i not in quoted)):
                 if t in REDIRECTS:
@@ -6876,6 +7118,11 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
         # `docker run -v ~:/h -w /h img rm -rf .` does delete $HOME.
         if _in_container(toks[seg_start:rm_at]):
             here = ([here] if isinstance(here, str) else list(here)) + [""]
+        renamed = any(renames(toks, k) for k in range(rm_at + 1, min(i, len(toks)))
+                      if quoted is None or k not in quoted)
+        rm_home = home
+        if home and seg_start + command_word(toks[seg_start:i])[0] != rm_at:
+            rm_home = RelayedHome(home)
         for op in operands:
             d, r = classify_operand(op, here, assigned=assigned,
                                     loops=loops_at(loops, scopes, seg_start),
@@ -6883,9 +7130,11 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
                                     opaque_names=opaque_names,
                                     rebuilt_names=rebuilt_names,
                                     line_literals=lits, reread=reread,
-                                    glued=glued, home=home, base=cwd,
+                                    glued=glued, home=rm_home, base=cwd,
                                     condemn_cwds=gone,
                                     pwd_here=pwd_ok and may_clear)
+            if d == "allow" and renamed:
+                d, r = "ask", f"{RENAMED_REASON} ({r})"
             if (condemn_only or op in deny_only) and d != "deny":
                 continue
             if condemn_only and op not in deny_only:
@@ -6917,15 +7166,23 @@ def _analyse_line(cmd, cwd, depth, trusted, outer_danger=False, reread=False,
             stop += 1
             while stop < len(toks) and toks[stop] not in SEPARATORS:
                 stop += 1
-        findings.extend(
-            analyse_segment(toks[start:stop], cwds_at(start)[0], depth, assigned,
-                            loops_at(loops, scopes, start),
-                            start < rebind_at, git_relocated, trusted,
-                            opaque_names=opaque_names, rebuilt_names=rebuilt_names,
-                            line_literals=literals_at(start), reread=reread,
-                            outer_danger=danger, glued=glued, home=home,
-                            session_cwd=cwd, condemn_cwds=cwds_at(start)[1],
-                            pwd_here=pwd_ok and start < rebind_at))
+        found = analyse_segment(
+            toks[start:stop], cwds_at(start)[0], depth, assigned,
+            loops_at(loops, scopes, start),
+            start < rebind_at, git_relocated, trusted,
+            opaque_names=opaque_names, rebuilt_names=rebuilt_names,
+            line_literals=literals_at(start), reread=reread,
+            outer_danger=danger, glued=glued, home=home,
+            session_cwd=cwd, condemn_cwds=cwds_at(start)[1],
+            pwd_here=pwd_ok and start < rebind_at)
+        # Only after the command: a `(` before it opens a subshell, a
+        # function's body or a loop's word list.
+        name_at = next((k for k in range(start, stop)
+                        if command_name(toks[k]) in HANDLED), stop)
+        if any(renames(toks, k) for k in range(name_at, stop) if k not in quoted_toks):
+            found = [f._replace(decision="ask", reason=f"{RENAMED_REASON} ({f.reason})")
+                     if f.decision == "allow" else f for f in found]
+        findings.extend(found)
 
     # Scripts collected above, and quoted heredocs a shell reads from stdin.
     # A -c script is untrusted: its double quotes may have let the OUTER shell

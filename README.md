@@ -98,7 +98,9 @@ both catastrophic commands and commands the classifier would ask about in
 Claude. Git commands pass through, because git bounds its own deletions; the
 one exception is a `git clean` on a line that moves its work tree
 (`--work-tree`, `--git-dir`, `GIT_DIR`, `GIT_WORK_TREE`, `core.worktree`, or a
-`git init`). Codex does not support a hook returning `ask`; this version has no
+`git init`). An idle Cargo target directory in the scratch folder of an agent task
+under `~/.local/state/agents/` passes too; `idle_cargo_target` in the classifier holds
+the conditions. Codex does not support a hook returning `ask`; this version has no
 approval bypass. Inspect and run an intentionally blocked command manually
 outside Codex. Run `python3 tests/test-codex-guard.py` to check the adapter.
 

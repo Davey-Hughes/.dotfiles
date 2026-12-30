@@ -31,6 +31,7 @@ GUARD = os.path.join(HERE, "rm_guard.py")
 sys.path.insert(0, HERE)
 # The only thing imported rather than exercised through the CLI: a literal copy
 # here would keep passing after the guard changed the character.
+import rm_guard  # noqa: E402
 from rm_guard import MARK, proven_bindings  # noqa: E402
 
 WRAPPER = os.path.join(HERE, "rm-guard.sh")
@@ -69,6 +70,48 @@ def heredoc(body):
 
 # (name, command, expected decision)
 CASES = [
+    # zsh reads an unquoted `(` after a word as that word's glob qualifiers, and
+    # `:h` in them is the parent: these delete /tmp/a, /tmp and ./.
+    ("glob qualifier: find", "find /tmp/a/b(:h) -delete", "ask"),
+    ("glob qualifier: find, twice up", "find /tmp/a/b(:h:h) -delete", "ask"),
+    ("glob qualifier: rm", "rm -rf /tmp/a/b(-/:h)", "ask"),
+    ("glob qualifier: rm, no file type", "rm -rf /tmp/a/b(^@:h)", "ask"),
+    ("glob qualifier: a relative rm", "rm -rf ./b(-/:h)", "ask"),
+    ("glob qualifier: a space before it", "rm -rf /tmp/a/b (-/:h)", "ask"),
+    ("glob qualifier: fd", "fd . /tmp/a/b(-/:h) -x rm -rf", "ask"),
+    ("glob qualifier: rsync", "rsync -a --delete ./x/ /tmp/a/b(-/:h)", "ask"),
+    ("glob qualifier: rclone", "rclone purge /tmp/a/b(-/:h)", "ask"),
+    ("glob qualifier: a loop's words",
+     'for d in /tmp/a/b(-/:h); do rm -rf "$d"; done', "ask"),
+    ("glob qualifier: a cd", "cd /tmp/a/b(-/:h) && rm -rf x", "ask"),
+    ("glob qualifier: a deny stays one", "rm -rf /tmp/a/b(-/:h) /", "deny"),
+    # zsh's <x-y> matches a number: /tmp/a3, never /tmp/a, and the word after
+    # it is an operand and no redirection's target.
+    ("numeric glob: rm", "rm -rf /tmp/a<1-5>", "ask"),
+    ("numeric glob: the word after it", "rm -rf /tmp/a<-> /home/u/Documents", "ask"),
+    ("numeric glob: a path going on", "rm -rf /tmp/a<->/../../etc", "ask"),
+    ("numeric glob: a deny after it", "rm -rf /tmp/a<-> /", "deny"),
+    ("numeric glob: find", "find /tmp/a<1-5> -delete", "ask"),
+    ("numeric glob: a loop's words", 'for d in /tmp/a<->; do rm -rf "$d"; done', "ask"),
+    ("numeric glob: a cd", "cd /tmp/a<->/../../etc && rm -rf x", "ask"),
+    ("numeric glob: a quoted one is a name", "rm -rf '/tmp/a<1-5>'", "allow"),
+    ("a redirection from a file", "rm -rf /tmp/a < list > /dev/null", "allow"),
+    ("a redirection with no target", "rm -rf /tmp/a >", "allow"),
+    ("...on stderr", "rm -rf /etc/x 2>", "ask"),
+    # A loop word that may be renamed still condemns as written.
+    ("a renamed loop word: a deny stays", 'for d in /(N) /etc; do rm -rf "$d"; done', "deny"),
+    ("...with a suffix", 'for d in /(N); do rm -rf "$d"/*; done', "deny"),
+    ("...by find", 'for d in / (x); do find "$d" -delete; done', "deny"),
+    ("...a flag still counts", "for a in -rf (N); do rm $a /usr/x; done", "ask"),
+    ("zsh's foreach", "foreach d (/home/u/a /home/u/b) rm -rf $d; end", "ask"),
+    ("zsh's two names in one for", 'for a b in /etc /home/u; do rm -rf "$b"; done', "ask"),
+    ("...the first of them", 'for a b in /etc /home/u; do rm -rf "$a"; done', "ask"),
+    ("find's own parentheses", "find /tmp/a \\( -name x -o -name y \\) -delete", "allow"),
+    ("...quoted", "find /tmp/a '(' -name x ')' -delete", "allow"),
+    ("a subshell around the delete", "(cd /tmp/a && rm -rf /tmp/a/b)", "allow"),
+    ("a subshell after the delete", "rm -rf /tmp/a/b && (cd /tmp/a; ls)", "allow"),
+    ("a function holding the delete", "f() { rm -rf /tmp/a/b; }; f", "allow"),
+    ("a quoted parenthesis in a name", "rm -rf '/tmp/a/b(1)'", "allow"),
     # --- commit messages are prose, not code ---------------------------------
     # A commit message *about* shell commands is indistinguishable from shell
     # commands, and this guard's own history is nothing but such commits.
@@ -2981,6 +3024,18 @@ def check_home_roots():
         got, reason = run([sys.executable, GUARD, "--no-disk"], cmd, env=env)
         if got != "allow":
             fails.append(("--no-disk keeps the home roots", cmd, "allow", got, reason))
+        # A physical cd (`cd -P`, `set -P`, zsh's chaselinks) resolves a link
+        # before the `..` after it: this lands in /, not in ~/temp.
+        for name, cmd in (("cd -P", f"cd -P {h}/temp/link/.. && rm -rf x"),
+                          ("set -P", f"set -P; cd {h}/temp/link/.. && rm -rf x"),
+                          ("a relative cd", f"cd {h}/temp && cd -P link/.. && rm -rf x")):
+            got, reason = run([sys.executable, GUARD], cmd, env=env)
+            if got != "ask":
+                fails.append((f"a .. after a link: {name}", cmd, "ask", got, reason))
+        cmd = f"cd {h}/temp/rec/.. && rm -rf x"
+        got, reason = run([sys.executable, GUARD], cmd, env=env)
+        if got != "allow":
+            fails.append(("a .. after no link", cmd, "allow", got, reason))
         # A ~/temp that is the home is no scratch directory.
         cmd = f"rm -rf {h}/alt/temp/.ssh"
         got, reason = run([sys.executable, GUARD], cmd,
@@ -2999,7 +3054,278 @@ def check_home_roots():
         shutil.rmtree(h)
 
 
-HOME_ROOT_CHECKS = 151
+HOME_ROOT_CHECKS = 155
+
+CARGO_TAG = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+             "# This file is a cache directory tag created by cargo.\n"
+             "# For information about cache directory tags see https://bford.info/cachedir/\n")
+# Run as `python -c`, each prints a line once it holds what it is told to and
+# keeps it until its stdin closes.
+HOLD_CWD = "import sys; print(flush=True); sys.stdin.read()"
+HOLD_FILE = "import sys; f = open(sys.argv[1]); print(flush=True); sys.stdin.read()"
+# As another user's process looks from here: PR_SET_DUMPABLE 0 makes its
+# /proc/<pid>/fd unreadable to anyone but root, and /proc/locks still lists it.
+HOLD_LOCK_UNREADABLE = (
+    "import ctypes, fcntl, sys; f = open(sys.argv[1]); "
+    "fcntl.flock(f, fcntl.LOCK_EX); ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); "
+    "print(flush=True); sys.stdin.read()")
+
+
+def check_cargo_targets():
+    """An idle Cargo build folder in an agent task's scratch/ clears, and
+    nothing that only resembles one does. The fake $HOME is under /dev/shm for
+    check_home_roots' reason."""
+    base = "/dev/shm"
+    if not (os.path.isdir(base) and os.access(base, os.W_OK)):
+        return [("cargo targets", "", "a writable /dev/shm", "none",
+                 "cannot build a fake $HOME outside every safe root")]
+    h = tempfile.mkdtemp(prefix="rmguard-cargo-", dir=base)
+    held = []
+    try:
+        agents = os.path.join(h, ".local", "state", "agents")
+        s = os.path.join(agents, "proj", "task", "scratch")
+
+        def put(text, *p):
+            path = os.path.join(*p)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+
+        def cargo(*p, tag=CARGO_TAG):
+            """A folder as `cargo build` leaves it. -> its path"""
+            top = os.path.join(*p)
+            if tag is not None:
+                put(tag, top, "CACHEDIR.TAG")
+            put("{}", top, ".rustc_info.json")
+            put("", top, "debug", ".cargo-lock")
+            put("", top, "debug", "deps", "probe.d")
+            return top
+
+        def hold(code, *args, cwd=None):
+            p = subprocess.Popen([sys.executable, "-c", code, *args], cwd=cwd,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            held.append(p)
+            p.stdout.readline()
+
+        idle = cargo(s, "target")
+        other = cargo(s, "target-x")
+        in_tree = cargo(s, "review", "wt", "target")
+        put("gitdir: /x\n", s, "review", "wt", ".git")
+
+        # Everything else Cargo puts at the top, as 1.101 lays it out.
+        full = cargo(s, "target-full")
+        put("{}", full, ".rustdoc_fingerprint.json")
+        put("{}", full, ".future-incompat-report.json")
+        for f in ("doc/index.html", "package/p.crate", "tmp/x", "release/.cargo-lock",
+                  "cargo-timings/cargo-timing.html", "my-profile/.cargo-lock"):
+            put("", full, f)
+        triple = os.path.join(full, "wasm32-unknown-unknown")
+        put(CARGO_TAG, triple, "CACHEDIR.TAG")
+        put("", triple, "release", ".cargo-lock")
+        put("", triple, "doc", "index.html")
+
+        untagged = cargo(s, "target-untagged", tag=None)
+        foreign = cargo(s, "target-foreign",
+                        tag="Signature: 8a477f597d28d172789f06886806bc55\n"
+                            "# This file is a cache directory tag created by fontconfig.\n")
+        near_tag = cargo(s, "target-neartag", tag="# not created by cargo. By hand.\n")
+        tag_link = cargo(s, "target-taglink", tag=None)
+        os.symlink(os.path.join(idle, "CACHEDIR.TAG"),
+                   os.path.join(tag_link, "CACHEDIR.TAG"))
+        log = cargo(s, "target-log")
+        put("", log, "run.log")
+        script = cargo(s, "target-script")
+        put("", script, "repro", "s1.py")
+        # A profile's name on a folder no Cargo made, and a triple's.
+        named = cargo(s, "target-named")
+        put("", named, "release", "notes.md")
+        fake_triple = cargo(s, "target-triple")
+        put("", fake_triple, "wasm32-unknown-unknown", "notes.md")
+        deep_stray = cargo(s, "target-deep")
+        put(CARGO_TAG, deep_stray, "wasm32-unknown-unknown", "CACHEDIR.TAG")
+        put("", deep_stray, "wasm32-unknown-unknown", "notes", "x.md")
+        linked_entry = cargo(s, "target-linked")
+        os.symlink("/etc", os.path.join(linked_entry, "doc"))
+        repo = cargo(s, "target-repo")
+        put("ref: x\n", repo, ".git", "HEAD")
+        # A lock file does not make a repository a profile's folder.
+        locked_repo = cargo(s, "target-gitlock")
+        put("ref: x\n", locked_repo, ".git", "HEAD")
+        put("", locked_repo, ".git", ".cargo-lock")
+        lock_dir = cargo(s, "target-lockdir")
+        os.makedirs(os.path.join(lock_dir, "notes", ".cargo-lock"))
+        nested = cargo(s, "target-nested")
+        for d in ("wasm32-unknown-unknown", "wasm32-unknown-unknown/x86_64-unknown-none"):
+            put(CARGO_TAG, nested, d, "CACHEDIR.TAG")
+        clone = cargo(s, "target-clone")
+        # Behind a debug/ too big for one walk over the whole folder.
+        for n in range(1100):
+            put("", clone, "debug", f"f{n}")
+        put("ref: x\n", clone, "tmp", "clone", ".git", "HEAD")
+
+        os.symlink(idle, os.path.join(s, "target-link"))
+        outside = cargo(h, "elsewhere", "scratch", "target")
+        os.symlink(os.path.dirname(outside), os.path.join(s, "out"))
+        in_bin = cargo(s, "bin")
+        no_scratch = cargo(agents, "proj", "task", "target")
+        os.symlink(os.path.dirname(no_scratch), os.path.join(s, "up"))
+        os.symlink(s, os.path.join(agents, "proj", "task", "alias"))
+        no_task = cargo(agents, "proj", "scratch", "target")
+        no_task_deeper = cargo(agents, "proj", "scratch", "x", "target")
+        not_agents = cargo(h, ".local", "state", "other", "proj", "task", "scratch", "target")
+
+        busy_cwd = cargo(s, "target-cwd")
+        hold(HOLD_CWD, cwd=os.path.join(busy_cwd, "debug"))
+        busy_top = cargo(s, "target-cwd-top")
+        hold(HOLD_CWD, cwd=busy_top)
+        busy_file = cargo(s, "target-file")
+        hold(HOLD_FILE, os.path.join(busy_file, "debug", "deps", "probe.d"))
+        busy_lock = cargo(s, "target-lock")
+        hold(HOLD_LOCK_UNREADABLE, os.path.join(busy_lock, "debug", ".cargo-lock"))
+        # A name the busy one is only a prefix of is not busy.
+        near = cargo(s, "target-cwd2")
+
+        env = dict(os.environ, HOME=h)
+        env.pop("TMPDIR", None)
+        cases = [
+            ("idle target", f"rm -rf {idle}", "allow"),
+            ("...with a trailing slash", f"rm -rf {idle}/", "allow"),
+            ("...with a tilde", "rm -rf ~/.local/state/agents/proj/task/scratch/target", "allow"),
+            ("...and target-x in one rm", f"rm -rf {idle} {other}", "allow"),
+            ("...by braces", f"rm -rf {s}/{{target,target-x}}", "allow"),
+            ("...in a review worktree", f"rm -rf {in_tree}", "allow"),
+            ("...relative after a cd", f"cd {s} && rm -rf target", "allow"),
+            ("...with everything Cargo makes", f"rm -rf {full}", "allow"),
+            ("...by find", f"find {idle} -delete", "allow"),
+            ("...whose name starts another's", f"rm -rf {near}", "allow"),
+            ("a busy one beside an idle one", f"rm -rf {idle} {busy_cwd}", "ask"),
+            ("find -L", f"find -L {idle} -delete", "ask"),
+            ("a target and another path", f"rm -rf {idle} {h}/Documents", "ask"),
+            ("a target and its scratch", f"rm -rf {idle} {s}", "ask"),
+            ("a process stands below it", f"rm -rf {busy_cwd}", "ask"),
+            ("a process stands in it", f"rm -rf {busy_top}", "ask"),
+            ("a process holds a file in it", f"rm -rf {busy_file}", "ask"),
+            ("an unreadable process holds its Cargo lock", f"rm -rf {busy_lock}", "ask"),
+            ("no CACHEDIR.TAG", f"rm -rf {untagged}", "ask"),
+            ("another tool's CACHEDIR.TAG", f"rm -rf {foreign}", "ask"),
+            ("a CACHEDIR.TAG that only mentions Cargo", f"rm -rf {near_tag}", "ask"),
+            ("a CACHEDIR.TAG that is a link", f"rm -rf {tag_link}", "ask"),
+            ("a stray log", f"rm -rf {log}", "ask"),
+            ("a folder of scripts", f"rm -rf {script}", "ask"),
+            ("a release/ no Cargo made", f"rm -rf {named}", "ask"),
+            ("a triple no Cargo made", f"rm -rf {fake_triple}", "ask"),
+            ("a stray folder in a triple", f"rm -rf {deep_stray}", "ask"),
+            ("an entry that is a link", f"rm -rf {linked_entry}", "ask"),
+            ("a repository", f"rm -rf {repo}", "ask"),
+            ("a repository holding a Cargo lock", f"rm -rf {locked_repo}", "ask"),
+            ("a folder whose .cargo-lock is a folder", f"rm -rf {lock_dir}", "ask"),
+            ("a triple in a triple", f"rm -rf {nested}", "ask"),
+            ("a clone in tmp/", f"rm -rf {clone}", "ask"),
+            ("a link to a target", f"rm -rf {s}/target-link", "ask"),
+            ("...with a trailing slash", f"rm -rf {s}/target-link/", "ask"),
+            ("a link out of agent scratch on the way", f"rm -rf {s}/out/target", "ask"),
+            ("a link from scratch to the rest of the task", f"rm -rf {s}/up/target", "ask"),
+            ("a link into scratch from the rest of the task",
+             f"rm -rf {agents}/proj/task/alias/target", "ask"),
+            ("a glob over targets", f"rm -rf {s}/target*", "ask"),
+            ("a glob that ends the name", f"rm -rf {s}/targe[t]", "ask"),
+            ("a glob in a target", f"rm -rf {idle}/*", "ask"),
+            ("a glob mid-path in a target", f"rm -rf {idle}/*/deps", "ask"),
+            ("a .. in the path", f"rm -rf {s}/x/../target", "ask"),
+            ("a path inside a target", f"rm -rf {idle}/debug", "ask"),
+            ("scratch itself", f"rm -rf {s}", "ask"),
+            ("a build folder under another name", f"rm -rf {in_bin}", "ask"),
+            ("a worktree in scratch", f"rm -rf {s}/review/wt", "ask"),
+            ("a target outside scratch", f"rm -rf {no_scratch}", "ask"),
+            ("a scratch with no task", f"rm -rf {no_task}", "ask"),
+            ("...and deeper", f"rm -rf {no_task_deeper}", "ask"),
+            ("a scratch outside the agents' state", f"rm -rf {not_agents}", "ask"),
+            ("a missing folder", f"rm -rf {s}/target-gone", "ask"),
+            ("over ssh", f"ssh box 'rm -rf {idle}'", "ask"),
+            # What the disk shows here says nothing about a delete another
+            # command runs in some other place, or later.
+            ("in a container", f"docker exec c rm -rf {idle}", "ask"),
+            ("...by find", f"docker exec c find {idle} -delete", "ask"),
+            ("...by a shell there", f"docker exec c sh -c 'rm -rf {idle}'", "ask"),
+            ("...beside a path a safe root clears",
+             f"docker exec c rm -rf {{/tmp/x,{idle}}}", "ask"),
+            ("under another root", f"chroot /mnt/x rm -rf {idle}", "ask"),
+            ("again and again", f"watch -n 60 rm -rf {idle}", "ask"),
+            ("...by find -exec", f"find /tmp/x -exec rm -rf {idle} \\;", "ask"),
+            ("a wrapper aliased on the line",
+             f"alias nice='ssh box'\nnice rm -rf {idle}", "ask"),
+            ("find aliased on the line", f"alias find='ssh box find'\nfind {idle} -delete", "ask"),
+            ("a wrapper that is a function here",
+             f'nice() {{ ssh box "$@"; }}; nice rm -rf {idle}', "ask"),
+            ("...spelled with function", f'function nice {{ ssh box "$@"; }}; nice rm -rf {idle}',
+             "ask"),
+            ("a wrapper renamed through zsh's alias table",
+             f"aliases[nice]='ssh box'\nnice rm -rf {idle}", "ask"),
+            ("numbered siblings", f"rm -rf {idle}<-> {h}/Documents", "ask"),
+            ("behind a wrapper that runs it here", f"timeout 60 nice rm -rf {idle}", "allow"),
+            ("in an if", f"if [ -d {idle} ]; then rm -rf {idle}; fi", "allow"),
+            ("by a shell here", f"sh -c 'rm -rf {idle}'", "allow"),
+            ("by fd", f"fd . {idle} -x rm -rf", "allow"),
+            # These write into the folder, or empty another one.
+            ("rsync --delete into it", f"rsync -a --delete /tmp/x/ {idle}/", "ask"),
+            ("rclone move into it", f"rclone move {h}/Documents {idle}", "ask"),
+            # The allow would cover the whole line; see RISKY_NEIGHBOURS.
+            ("a risky neighbour withdraws it", f"sudo systemctl stop x; rm -rf {idle}", "pass"),
+        ]
+        fails = []
+        for name, cmd, want in cases:
+            got, reason = run([sys.executable, GUARD], cmd, env=env)
+            if got != want:
+                fails.append((f"cargo: {name}", cmd, want, got, reason))
+        cmd = f"rm -rf {idle}"
+        got, reason = run([sys.executable, GUARD, "--no-disk"], cmd, env=env)
+        if got != "ask":
+            fails.append(("cargo: --no-disk turns it off", cmd, "ask", got, reason))
+        # An agents' state directory that is the home proves nothing by its name.
+        alt = os.path.join(h, "alt")
+        cargo(alt, "proj", "task", "scratch", "target")
+        os.makedirs(os.path.join(alt, ".local", "state"))
+        os.symlink(alt, os.path.join(alt, ".local", "state", "agents"))
+        cmd = "rm -rf ~/.local/state/agents/proj/task/scratch/target"
+        got, reason = run([sys.executable, GUARD], cmd, env=dict(env, HOME=alt))
+        if got != "ask":
+            fails.append(("cargo: an agents' state that is the home", cmd, "ask", got, reason))
+
+        # In-process: a machine with no /proc cannot be had here, and /dev/shm
+        # may be mounted noexec, so the program runs from a folder in /tmp.
+        proc = rm_guard.PROC
+        try:
+            rm_guard.PROC = os.path.join(h, "no-proc")
+            rm_guard._process_paths.cache_clear()
+            if rm_guard.idle_cargo_target(idle, h):
+                fails.append(("cargo: no /proc", cmd, "False", "True", ""))
+        finally:
+            rm_guard.PROC = proc
+            rm_guard._process_paths.cache_clear()
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)
+            exe = shutil.copy(os.path.realpath(shutil.which("sleep")),
+                              os.path.join(d, "probe"))
+            for name, running, want in (("its own test runs", True, True),
+                                        ("...and has ended", False, False)):
+                p = subprocess.Popen([exe, "60"]) if running else None
+                try:
+                    rm_guard._process_paths.cache_clear()
+                    got = rm_guard._in_use(d, set())
+                finally:
+                    if p:
+                        p.kill()
+                        p.wait()
+                if got != want:
+                    fails.append((f"cargo: {name}", exe, str(want), str(got), ""))
+        return fails
+    finally:
+        for p in held:
+            p.communicate()
+        shutil.rmtree(h)
+
+
+CARGO_TARGET_CHECKS = 78
 
 
 def check_tilde_user():
@@ -3262,6 +3588,7 @@ def main():
     fails += check_bindings()
     fails += check_sourced()
     fails += check_home_roots()
+    fails += check_cargo_targets()
     fails += check_tilde_user()
 
     for name, cmd, expected, got, reason in fails:
@@ -3275,7 +3602,8 @@ def main():
         print()
 
     total = (len(CASES) + WRAPPER_CHECKS + RENDER_CHECKS + len(BINDING_CASES)
-             + SOURCED_CHECKS + HOME_ROOT_CHECKS + TILDE_USER_CHECKS)
+             + SOURCED_CHECKS + HOME_ROOT_CHECKS + CARGO_TARGET_CHECKS
+             + TILDE_USER_CHECKS)
     print(f"{total - len(fails)}/{total} passed")
     return 1 if fails else 0
 
