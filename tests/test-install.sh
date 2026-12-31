@@ -194,6 +194,10 @@ resolves_into_repo "$FAKE/.config/codex/skills/land-patches/SKILL.md" "config/co
 resolves_into_repo "$FAKE/.config/.claude/skills/land-patches/SKILL.md" "config/codex/skills/land-patches/SKILL.md"
 resolves_into_repo "$FAKE/.config/opencode/skills/land-patches/SKILL.md" "config/codex/skills/land-patches/SKILL.md"
 resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/land-patches/SKILL.md" "config/codex/skills/land-patches/SKILL.md"
+resolves_into_repo "$FAKE/.config/codex/skills/humanizer/SKILL.md" "config/codex/skills/humanizer/SKILL.md"
+resolves_into_repo "$FAKE/.config/.claude/skills/humanizer/SKILL.md" "config/codex/skills/humanizer/SKILL.md"
+resolves_into_repo "$FAKE/.config/opencode/skills/humanizer/SKILL.md" "config/codex/skills/humanizer/SKILL.md"
+resolves_into_repo "$FAKE/.config/.gemini/antigravity-cli/skills/humanizer/SKILL.md" "config/codex/skills/humanizer/SKILL.md"
 # OpenClaw needs SKILL.md inside its skill directory, so the directory links.
 resolves_into_repo "$FAKE/.config/openclaw/skills/prep-pr" "config/codex/skills/prep-pr"
 resolves_into_repo "$FAKE/.tmux/resurrect-opencode.sh" "home/.tmux/resurrect-opencode.sh"

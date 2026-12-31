@@ -70,6 +70,7 @@ config/codex/skills/*
 !config/codex/skills/prep-pr/
 !config/codex/skills/herdr/
 !config/codex/skills/land-patches/
+!config/codex/skills/humanizer/
 !config/codex/themes/
 config/codex/themes/*
 !config/codex/themes/tokyonight-moon.tmTheme
