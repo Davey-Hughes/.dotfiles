@@ -5,6 +5,12 @@
 	// package itself.
 	"plugins": ["superpowers@git+https://github.com/obra/superpowers.git"],
 	"instructions": ["~/.dotfiles/config/opencode/subagents.md"],
+	"compaction": {
+		"buffer": "50%",
+		"keep": {
+			"tokens": 30000
+		}
+	},
 	"agents": {
 		"general": {
 			"model": "openai/gpt-6.2-sol"
